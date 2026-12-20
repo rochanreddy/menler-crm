@@ -1,0 +1,308 @@
+// Runs against a throwaway database on this computer:  npm test
+import assert from 'node:assert/strict';
+import { after, before, test } from 'node:test';
+import mongoose from 'mongoose';
+import { createApp } from '../app.js';
+import { Activity, Lead, Notification, Task, User } from '../lib/models.js';
+import { hashPassword } from '../lib/auth.js';
+import { courseOf, DEFAULTS, saveSettings } from '../lib/settings.js';
+import { syncOnce } from '../lib/sync.js';
+import { phoneKey } from '../lib/util.js';
+import { sheetDate } from '../routes/admin.js';
+
+const DB = `menler_crm_test_${process.pid}`;
+let server;
+let base;
+const tokens = {};
+const people = {};
+const raw = (name) => mongoose.connection.collection(name);
+const oid = () => new mongoose.Types.ObjectId();
+
+async function call(who, method, path, body) {
+  const res = await fetch(base + path, {
+    method,
+    headers: { 'Content-Type': 'application/json', ...(tokens[who] ? { Authorization: `Bearer ${tokens[who]}` } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  let data = text;
+  try { data = JSON.parse(text); } catch { /* csv */ }
+  return { status: res.status, data };
+}
+const websiteLead = (over = {}) => {
+  const at = over.createdAt || new Date();
+  return { _id: oid(), name: 'Asha Rao', phone: '98765 43210', email: 'Asha@Example.com', source: 'campaign-workshop', utm_source: 'facebook', cta_label: 'Checkout: X', createdAt: at, updatedAt: new Date(), extra: { campaign: 'camp-a', otp_token: 'SECRET', city: 'Pune' }, ...over };
+};
+const order = (over = {}) => ({ order_id: `O${oid()}`, program: 'generalist', amount: 45000, status: 'PAID', customer_name: 'Asha Rao', customer_phone: '9876543210', customer_email: 'asha@example.com', paid_at: new Date(), createdAt: new Date(), updatedAt: new Date(), extra: {}, ...over });
+
+before(async () => {
+  await mongoose.connect(`mongodb://127.0.0.1:27017/${DB}`);
+  await Promise.all(Object.values(mongoose.models).map((m) => m.init()));
+  const passwordHash = await hashPassword('password1');
+  const add = async (key, role, manager = null) => {
+    people[key] = await User.create({ name: key, email: `${key}@x.in`, role, manager, passwordHash, mustChangePassword: false });
+  };
+  await add('admin', 'admin');
+  await add('boss', 'manager');
+  await add('riya', 'sales', people.boss._id);
+  await add('sam', 'sales');
+  server = createApp().listen(0);
+  base = `http://127.0.0.1:${server.address().port}/api`;
+  for (const k of Object.keys(people)) tokens[k] = (await call(null, 'POST', '/auth/login', { email: `${k}@x.in`, password: 'password1' })).data.token;
+});
+after(async () => {
+  if (DB.startsWith('menler_crm_test_')) await mongoose.connection.dropDatabase();
+  await mongoose.disconnect();
+  server.close();
+});
+
+test('phone numbers, dates and course names are read the way people write them', () => {
+  for (const p of ['9876543210', '+91 98765-43210', '098765 43210', '919876543210']) assert.equal(phoneKey(p), '9876543210');
+  assert.equal(phoneKey('0000000000'), '');
+  assert.equal(phoneKey('123'), '');
+  assert.equal(sheetDate('15/03/2026 10:08').toISOString(), '2026-03-15T04:38:00.000Z');
+  assert.equal(sheetDate('05-04-2026 1:30 pm').toISOString(), '2026-04-05T08:00:00.000Z');
+  assert.equal(courseOf(DEFAULTS, 'generalist-6w'), 'generalist');
+  assert.equal(courseOf(DEFAULTS, 'ai-forward-deployed-engineering'), '');
+});
+
+test('website history comes in as one lead per person, without bells or sharing', async () => {
+  await saveSettings({ assignment: { mode: 'auto', rules: [] } });
+  const old = new Date(Date.now() - 10 * 86400_000);
+  await raw('leads').insertMany([
+    websiteLead({ createdAt: old }),
+    websiteLead({ name: 'Asha R', phone: '+919876543210', email: 'other@example.com', extra: { campaign: 'camp-b' } }),
+    websiteLead({ phone: '', email: 'asha@example.com', extra: {} }),
+    websiteLead({ name: 'No contact', phone: '', email: '' }),
+  ]);
+  await syncOnce();
+  const leads = await Lead.find();
+  assert.equal(leads.length, 1);
+  assert.equal(leads[0].registrations.length, 3);
+  assert.deepEqual([...leads[0].campaigns].sort(), ['camp-a', 'camp-b']);
+  assert.equal(leads[0].createdAt.getTime(), old.getTime());
+  assert.equal(leads[0].owner, null);
+  assert.equal(await Notification.countDocuments(), 0);
+  assert.ok(!JSON.stringify(leads).includes('SECRET'));
+});
+
+test('reading the website twice changes nothing, and never writes to it', async () => {
+  const before1 = JSON.stringify(await raw('leads').find().toArray());
+  await syncOnce();
+  assert.equal((await Lead.findOne()).registrations.length, 3);
+  assert.equal(await Activity.countDocuments({ type: 'registration' }), 3);
+  assert.equal(JSON.stringify(await raw('leads').find().toArray()), before1);
+});
+
+test('new leads are shared out in turn, and their owner is told', async () => {
+  await raw('leads').insertMany([1, 2, 3, 4].map((n) => websiteLead({ name: `New ${n}`, phone: `900000000${n}`, email: `n${n}@x.com` })));
+  await syncOnce();
+  assert.equal(await Lead.countDocuments({ owner: people.riya._id }), 2);
+  assert.equal(await Lead.countDocuments({ owner: people.sam._id }), 2);
+  assert.equal(await Notification.countDocuments({ user: people.riya._id, kind: 'assigned' }), 2);
+  await saveSettings({ assignment: { mode: 'manual', rules: [] } });
+});
+
+test('a course payment wins the lead; a workshop payment does not', async () => {
+  const workshop = order({ program: 'camp-a', amount: 99, customer_phone: '9000000001', customer_email: '' });
+  const course = order({ customer_phone: '9000000002', customer_email: '', amount: 20000, extra: { sold_price: 45000 } });
+  await raw('orders').insertMany([workshop, course, order({ customer_phone: '9000000003', customer_email: '', status: 'FAILED', paid_at: null })]);
+  await syncOnce();
+  const [a, b, c] = await Promise.all(['9000000001', '9000000002', '9000000003'].map((p) => Lead.findOne({ phoneKey: p })));
+  assert.equal(a.stage, 'created');
+  assert.equal(a.paidTotal, 99);
+  assert.equal(a.paidCourse, 0);
+  assert.equal(b.stage, 'won');
+  assert.equal(b.dealValue, 45000);
+  assert.equal(b.paidCourse, 20000);
+  assert.equal(String(b.wonBy), String(b.owner));
+  assert.ok(c.paymentFailedAt);
+
+  // The second part of the fee, then a refund.
+  await raw('orders').updateOne({ _id: course._id }, { $set: { amount: 45000, updatedAt: new Date() } });
+  await syncOnce();
+  assert.equal((await Lead.findById(b._id)).paidCourse, 45000);
+  await raw('orders').updateOne({ _id: course._id }, { $set: { 'extra.refunded_amount': 5000, updatedAt: new Date() } });
+  await syncOnce();
+  await syncOnce();
+  assert.equal((await Lead.findById(b._id)).paidCourse, 40000);
+  assert.equal(await Activity.countDocuments({ lead: b._id, text: /Refunded/ }), 1);
+});
+
+test('sales see only their own leads, everywhere', async () => {
+  const hers = await Lead.findOne({ owner: people.riya._id });
+  const theirs = await Lead.findOne({ owner: people.sam._id });
+  const list = await call('riya', 'GET', '/leads');
+  assert.equal(list.data.total, 2);
+  assert.equal((await call('riya', 'GET', `/leads?owner=${people.sam._id}`)).data.total, 0);
+  assert.equal((await call('riya', 'GET', '/leads?owner=none')).data.total, 0);
+  assert.equal((await call('riya', 'GET', '/leads/board')).data.total, 2);
+  assert.equal((await call('riya', 'GET', `/leads/${hers._id}`)).status, 200);
+  for (const [m, p, b] of [['GET', ''], ['PATCH', '', { name: 'x' }], ['POST', '/note', { text: 'x' }], ['POST', '/call', { outcome: 'connected' }], ['POST', '/stage', { stage: 'l1' }], ['POST', '/followup', { dueAt: new Date() }]]) {
+    assert.equal((await call('riya', m, `/leads/${theirs._id}${p}`, b)).status, 404, `${m} ${p}`);
+  }
+  for (const [m, p, b] of [['GET', '/leads/export'], ['POST', '/leads/bulk', { ids: [], action: 'tag', value: 'x' }], ['POST', `/leads/${hers._id}/assign`, { owner: people.riya._id }], ['POST', '/users', {}], ['PUT', '/settings', {}], ['GET', '/system/audit'], ['POST', '/system/import', { rows: [{}] }], ['GET', `/reports?owner=${people.sam._id}`], ['PUT', '/targets', {}]]) {
+    assert.equal((await call('riya', m, p, b)).status, 403, `${m} ${p}`);
+  }
+  assert.equal((await call('riya', 'GET', '/settings')).data.settings.inboundKey, undefined);
+  const report = (await call('riya', 'GET', '/reports')).data;
+  assert.deepEqual(report.team.map((t) => t.name), ['riya']);
+  // Filters sent as objects must not become database operators.
+  assert.equal((await call('riya', 'GET', '/leads?owner[$ne]=x&stage[$ne]=y')).data.total, 2);
+  assert.equal((await call(null, 'GET', '/leads')).status, 401);
+});
+
+test('a manager works with their team and the unassigned, not other people', async () => {
+  const list = (await call('boss', 'GET', '/leads?limit=200')).data.leads;
+  assert.ok(list.length && list.every((l) => !l.owner || String(l.owner) === String(people.riya._id)));
+  const free = await Lead.findOne({ owner: null });
+  assert.equal((await call('boss', 'POST', `/leads/${free._id}/assign`, { owner: String(people.sam._id) })).status, 403);
+  assert.equal((await call('boss', 'POST', `/leads/${free._id}/assign`, { owner: String(people.riya._id) })).status, 200);
+  assert.equal((await call('boss', 'POST', '/leads/bulk', { ids: [String(free._id)], action: 'delete' })).status, 403);
+  assert.equal((await call('boss', 'GET', '/leads/export')).status, 403);
+});
+
+test('logging a call moves the stage, sets the next step and clears the old one', async () => {
+  const lead = await Lead.findOne({ phoneKey: '9876543210' });
+  const id = String(lead._id);
+  const tomorrow = new Date(Date.now() + 86400_000).toISOString();
+  let r = await call('riya', 'POST', `/leads/${id}/call`, { outcome: 'no_answer', stage: 'dnr1', followUp: { dueAt: new Date(Date.now() + 60_000).toISOString() } });
+  assert.equal(r.data.lead.stage, 'dnr1');
+  assert.ok(r.data.lead.firstContactedAt);
+  r = await call('riya', 'POST', `/leads/${id}/call`, { outcome: 'connected', stage: 'l2', note: 'Asked about EMI', followUp: { dueAt: tomorrow, note: 'Send plan' } });
+  assert.equal(r.data.tasks.length, 1);
+  assert.equal(r.data.lead.nextFollowUpAt, tomorrow);
+  assert.equal(r.data.lead.callCount, 2);
+  assert.equal((await call('riya', 'POST', `/leads/${id}/call`, { outcome: 'bad' })).status, 400);
+  assert.equal((await call('riya', 'POST', `/leads/${id}/stage`, { stage: 'closed' })).status, 400);
+  assert.equal((await call('riya', 'POST', `/leads/${id}/stage`, { stage: 'won' })).status, 400);
+  r = await call('riya', 'POST', `/leads/${id}/stage`, { stage: 'closed', lostReason: 'Price too high' });
+  assert.equal(r.data.lead.lostReason, 'Price too high');
+  assert.equal(r.data.lead.nextFollowUpAt, null);
+  assert.equal(await Task.countDocuments({ lead: id, doneAt: null }), 0);
+});
+
+test('reassigning moves the open follow-ups too', async () => {
+  const lead = await Lead.findOne({ owner: people.riya._id, stage: 'created' });
+  await call('riya', 'POST', `/leads/${lead._id}/followup`, { dueAt: new Date(Date.now() + 9e6) });
+  await call('admin', 'POST', `/leads/${lead._id}/assign`, { owner: String(people.sam._id) });
+  const task = await Task.findOne({ lead: lead._id, doneAt: null });
+  assert.equal(String(task.owner), String(people.sam._id));
+  assert.equal((await call('riya', 'GET', `/leads/${lead._id}`)).status, 404);
+});
+
+test('adding someone who is already here names the owner but not the details', async () => {
+  const theirs = await Lead.findOne({ owner: people.sam._id });
+  const r = await call('riya', 'POST', '/leads', { name: 'Dup', phone: `+91${theirs.phoneKey}` });
+  assert.equal(r.status, 409);
+  assert.match(r.data.error, /with sam/);
+  assert.equal(r.data.leadId, undefined);
+  const ok = await call('riya', 'POST', '/leads', { name: 'Fresh', phone: '8888877777' });
+  assert.equal(ok.status, 201);
+  assert.equal(String(ok.data.lead.owner), String(people.riya._id));
+});
+
+test('an Amplifeed file updates people already here and reports names it does not know', async () => {
+  const rows = [
+    { name: 'New 3', phone: '9000000003', stage: 'Level 3 (Interested)', owner: 'Sam', createdAt: '15/03/2026 10:08' },
+    { name: 'From file', phone: '7777766666', stage: 'Closed', owner: 'Someone Left', tags: 'a; b' },
+    { name: 'nobody' },
+  ];
+  const dry = await call('admin', 'POST', '/system/import', { rows, dryRun: true });
+  assert.deepEqual([dry.data.added, dry.data.updated, dry.data.skipped], [1, 1, 1]);
+  assert.deepEqual(dry.data.unknown.owners, { 'Someone Left': 1 });
+  assert.equal(await Lead.countDocuments({ phoneKey: '7777766666' }), 0);
+  await call('admin', 'POST', '/system/import', { rows });
+  await call('admin', 'POST', '/system/import', { rows }); // twice by accident
+  const [a, b] = await Promise.all(['9000000003', '7777766666'].map((p) => Lead.find({ phoneKey: p })));
+  assert.equal(a.length, 1);
+  assert.equal(a[0].stage, 'l3');
+  assert.equal(a[0].createdAt.toISOString(), '2026-03-15T04:38:00.000Z');
+  assert.equal(b.length, 1);
+  assert.deepEqual([...b[0].tags], ['a', 'b']);
+});
+
+test('two records of one person can be joined', async () => {
+  const keep = (await call('admin', 'POST', '/leads', { name: 'Keep', phone: '8111111112' })).data.lead;
+  const other = (await call('admin', 'POST', '/leads', { name: 'Other', email: 'join@x.com', note: 'hello' })).data.lead;
+  const r = await call('admin', 'POST', `/leads/${keep._id}/merge`, { other: other._id });
+  assert.equal(r.data.lead.email, 'join@x.com');
+  assert.ok(r.data.activities.some((a) => a.text === 'hello'));
+  assert.equal(await Lead.countDocuments({ _id: other._id }), 0);
+});
+
+test('a salesperson and the sync saving together lose nothing', async () => {
+  const lead = await Lead.findOne({ phoneKey: '8888877777' });
+  await raw('leads').insertOne(websiteLead({ phone: '8888877777', email: '' }));
+  await Promise.all([
+    syncOnce(),
+    ...[1, 2, 3].map(() => call('riya', 'POST', `/leads/${lead._id}/call`, { outcome: 'connected' })),
+  ]);
+  const now = await Lead.findById(lead._id);
+  assert.equal(now.callCount, 3);
+  assert.equal(now.registrations.length, 1);
+});
+
+test('a deleted lead stays deleted when the website record changes, and can be restored', async () => {
+  const lead = await Lead.findOne({ phoneKey: '9000000004' });
+  await call('admin', 'POST', '/leads/bulk', { ids: [String(lead._id)], action: 'delete' });
+  await raw('leads').updateOne({ phone: '9000000004' }, { $set: { updatedAt: new Date(), checkout_completed: true } });
+  await syncOnce();
+  assert.equal(await Lead.countDocuments({ phoneKey: '9000000004', deletedAt: null }), 0);
+  assert.equal((await call('admin', 'POST', `/leads/${lead._id}/restore`)).status, 200);
+});
+
+test('other tools can post leads only with the secret address, and retries do not double up', async () => {
+  assert.equal((await call(null, 'POST', '/inbound/', {})).status, 404);
+  assert.equal((await call(null, 'POST', '/inbound/guess', { phone: '9222222221' })).status, 404);
+  const { data } = await call('admin', 'PUT', '/settings', { newInboundKey: true });
+  const body = { full_name: 'Meta Lead', phone_number: '+919222222221', id: 'abc' };
+  for (let i = 0; i < 2; i++) assert.equal((await call(null, 'POST', `/inbound/${data.settings.inboundKey}`, body)).status, 201);
+  const [l, ...rest] = await Lead.find({ phoneKey: '9222222221' });
+  assert.equal(rest.length, 0);
+  assert.equal(l.registrations.length, 1);
+});
+
+test('stages in use cannot be removed, and the last admin cannot be switched off', async () => {
+  const { settings } = (await call('admin', 'GET', '/settings')).data;
+  assert.equal((await call('admin', 'PUT', '/settings', { stages: settings.stages.filter((s) => s.key !== 'l3') })).status, 400);
+  assert.equal((await call('admin', 'PUT', '/settings', { stages: settings.stages.filter((s) => s.key !== 'won') })).status, 400);
+  assert.equal((await call('admin', 'PUT', '/settings', { stages: settings.stages.filter((s) => s.key !== 'dnr3') })).status, 200);
+  assert.equal((await call('admin', 'PATCH', `/users/${people.admin._id}`, { active: false })).status, 400);
+});
+
+test('a new person must set their own password, and switching someone off moves their leads', async () => {
+  const made = await call('admin', 'POST', '/users', { name: 'Neha', email: 'neha@x.in', role: 'sales' });
+  tokens.neha = (await call(null, 'POST', '/auth/login', { email: 'neha@x.in', password: made.data.password })).data.token;
+  assert.equal((await call('neha', 'GET', '/leads')).status, 403);
+  const changed = await call('neha', 'POST', '/auth/password', { current: made.data.password, next: 'mynewpass1' });
+  assert.equal((await call('neha', 'GET', '/leads')).status, 401); // the old sign-in stops working
+  tokens.neha = changed.data.token;
+  assert.equal((await call('neha', 'GET', '/leads')).status, 200);
+
+  const open = await Lead.countDocuments({ owner: people.sam._id, deletedAt: null, wonAt: null, closedAt: null });
+  assert.ok(open > 0);
+  const r = await call('admin', 'PATCH', `/users/${people.sam._id}`, { active: false, moveLeadsTo: made.data.user.id });
+  assert.equal(r.data.moved, open);
+  assert.equal((await call('sam', 'GET', '/leads')).status, 401);
+});
+
+test('reports add up, and the export guards against formulas', async () => {
+  const r = (await call('admin', 'GET', '/reports')).data;
+  assert.equal(r.funnel[0].n, r.totals.leads);
+  assert.ok(r.funnel.every((f, i) => !i || f.n <= r.funnel[i - 1].n));
+  assert.equal(r.totals.revenue, 40000);
+  assert.equal(r.series.reduce((n, d) => n + d.leads, 0), r.totals.leads);
+  assert.equal(r.series.reduce((n, d) => n + d.revenue, 0), 40000);
+  assert.equal(r.totals.calls, 5);
+  assert.equal((await call('admin', 'GET', '/today')).status, 200);
+  assert.equal((await call('riya', 'GET', '/today')).status, 200);
+  await call('admin', 'POST', '/leads', { name: '=HYPERLINK("x")', phone: '8222222223' });
+  const csv = await call('admin', 'GET', '/leads/export');
+  assert.ok(csv.data.includes(`"'=HYPERLINK(""x"")"`));
+});
+
+test('five wrong passwords lock the door', async () => {
+  for (let i = 0; i < 5; i++) assert.equal((await call(null, 'POST', '/auth/login', { email: 'riya@x.in', password: 'nope' })).status, 401);
+  assert.equal((await call(null, 'POST', '/auth/login', { email: 'riya@x.in', password: 'password1' })).status, 429);
+});

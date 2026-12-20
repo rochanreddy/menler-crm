@@ -1,0 +1,27 @@
+# One service: the API also serves the built screens, so there is one address.
+services:
+  - type: web
+    name: menler-crm
+    runtime: node
+    # Not the free plan: that one sleeps when idle, which stops website leads
+    # coming in until somebody opens the CRM.
+    plan: starter
+    region: singapore # near the team and the Mumbai database; cannot be changed later
+    branch: main
+    # --include=dev because the build tool is a dev package and NODE_ENV is production.
+    buildCommand: npm ci --prefix server && npm ci --prefix client --include=dev && npm run build --prefix client
+    startCommand: npm start --prefix server
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "20"
+      # The same database as menler.in. Only crm_* collections are written.
+      - key: MONGODB_URI
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: WEBSITE_SYNC
+        value: "on"

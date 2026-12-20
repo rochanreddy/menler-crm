@@ -1,0 +1,270 @@
+import { useRef, useState } from 'react';
+import { NavLink, useParams } from 'react-router-dom';
+import { ago, api, fmtWhen, leadChanged, nice, num, parseCsv } from '../lib.js';
+import { Btn, Confirm, Drop, Empty, Field, Icon, IconBtn, Loading, Problem, useApp, useLoad, useSave } from '../ui.jsx';
+
+/** Edits a copy of some settings, and offers Save only once something differs. */
+function useDraft(...keys) {
+  const { settings, setSettings } = useApp();
+  const from = Object.fromEntries(keys.map((k) => [k, settings[k]]));
+  const [draft, setDraft] = useState(null);
+  const [busy, save] = useSave();
+  const value = draft || from;
+  const submit = async () => { const r = await save(() => api.put('/settings', value), 'Settings saved'); if (r) { setSettings(r.settings); setDraft(null); } };
+  const bar = draft && <div className="save-bar"><span>Changes not saved yet</span><Btn onClick={() => setDraft(null)}>Discard</Btn><Btn kind="primary" busy={busy} onClick={submit}>Save changes</Btn></div>;
+  return [value, (patch) => setDraft({ ...value, ...patch }), bar];
+}
+const swap = (list, i, j) => { const l = [...list]; [l[i], l[j]] = [l[j], l[i]]; return l; };
+const put = (list, i, patch) => list.map((x, n) => (n === i ? { ...x, ...patch } : x));
+
+/* ── Pipeline ───────────────────────────────────────────────────────────── */
+
+const FIXED = ['created', 'won', 'closed', 'invalid'];
+function Pipeline() {
+  const [v, set, bar] = useDraft('stages', 'lostReasons', 'tags', 'autoWin', 'courses');
+  return (
+    <>
+      <section className="card">
+        <h2>Stages</h2>
+        <p className="muted">“Stuck after” marks a lead as late when it sits in a stage longer than that. “In funnel” stages show in the report of how far leads get.</p>
+        <ul className="stage-edit">
+          {v.stages.map((s, i) => (
+            <li key={s.key || `new${i}`}>
+              <input type="color" aria-label={`Colour of ${s.label}`} value={s.color} onChange={(e) => set({ stages: put(v.stages, i, { color: e.target.value }) })} />
+              <input aria-label="Stage name" value={s.label} onChange={(e) => set({ stages: put(v.stages, i, { label: e.target.value }) })} />
+              {s.kind === 'open' ? <label className="mini">Stuck after<input type="number" min="0" max="365" value={s.stale} onChange={(e) => set({ stages: put(v.stages, i, { stale: e.target.value }) })} />days</label> : <span className="mini muted">{{ won: 'Counts as won', lost: 'Counts as lost', invalid: 'Not a real lead' }[s.kind]}</span>}
+              {s.kind === 'open' && s.key !== 'created' ? <label className="mini"><input type="checkbox" checked={s.funnel} onChange={(e) => set({ stages: put(v.stages, i, { funnel: e.target.checked }) })} />In funnel</label> : <span />}
+              <span className="row"><IconBtn icon="up" size={15} label="Move up" disabled={i < 2} onClick={() => set({ stages: swap(v.stages, i, i - 1) })} /><IconBtn icon="down" size={15} label="Move down" disabled={i === 0 || i === v.stages.length - 1} onClick={() => set({ stages: swap(v.stages, i, i + 1) })} /><IconBtn icon="trash" size={15} label={FIXED.includes(s.key) ? 'The CRM needs this stage' : 'Remove stage'} disabled={FIXED.includes(s.key)} onClick={() => set({ stages: v.stages.filter((_, n) => n !== i) })} /></span>
+            </li>
+          ))}
+        </ul>
+        <Btn icon="plus" onClick={() => { const at = v.stages.findIndex((s) => s.kind === 'won'); set({ stages: [...v.stages.slice(0, at), { key: '', label: 'New stage', color: '#6d5ae6', kind: 'open', funnel: true, stale: 5 }, ...v.stages.slice(at)] }); }}>Add stage</Btn>
+      </section>
+      <section className="card stack">
+        <h2>Choices</h2>
+        <Field label="Reasons for losing a lead" hint="One on each line"><textarea rows={6} value={v.lostReasons.join('\n')} onChange={(e) => set({ lostReasons: e.target.value.split('\n') })} /></Field>
+        <Field label="Suggested tags" hint="One on each line. People can still type their own."><textarea rows={4} value={v.tags.join('\n')} onChange={(e) => set({ tags: e.target.value.split('\n') })} /></Field>
+      </section>
+      <section className="card stack">
+        <h2>Course payments</h2>
+        <label className="check"><input type="checkbox" checked={v.autoWin} onChange={(e) => set({ autoWin: e.target.checked })} />Move a lead to Won by itself when a course payment comes in</label>
+        <p className="muted">Workshops and playbooks never count as a sale. These website payments do:</p>
+        <ul className="plain">{v.courses.map((c) => <li key={c.key}><span>{c.label}</span><small>{c.match.join(', ')}</small></li>)}</ul>
+      </section>
+      {bar}
+    </>
+  );
+}
+
+/* ── Sharing out new leads ──────────────────────────────────────────────── */
+
+const RULE_FIELDS = [['campaign', 'Campaign'], ['source', 'Form'], ['utm_source', 'UTM source'], ['program', 'Course']];
+function Sharing() {
+  const { users, settings } = useApp();
+  const [v, set, bar] = useDraft('assignment');
+  const { data: facets } = useLoad('/leads/facets');
+  const a = v.assignment;
+  const change = (patch) => set({ assignment: { ...a, ...patch } });
+  const people = users.filter((u) => u.active);
+  const options = (f) => (f === 'program' ? settings.courses.map((c) => c.key) : (facets?.[f] || []).map((x) => x.value));
+  const inRound = people.filter((u) => u.role === 'sales' && u.available).map((u) => u.name);
+  return (
+    <>
+      <section className="card stack">
+        <h2>Who gets new leads</h2>
+        <div className="choice-cards">
+          {[['manual', 'An admin assigns them', 'New leads wait under “Not assigned”. Admins get a notification.'], ['auto', 'Share them out in turn', 'Each new lead goes straight to the next salesperson, so it can be called within minutes.']].map(([k, t, d]) => (
+            <label key={k} className={a.mode === k ? 'on' : ''}><input type="radio" name="mode" checked={a.mode === k} onChange={() => change({ mode: k })} /><span><strong>{t}</strong><small>{d}</small></span></label>
+          ))}
+        </div>
+        {a.mode === 'auto' && <p className="muted">{inRound.length ? `Taking turns: ${inRound.join(', ')}.` : 'Nobody in sales is taking new leads, so they will wait unassigned.'}</p>}
+      </section>
+      {a.mode === 'auto' && (
+        <section className="card stack">
+          <h2>Special rules</h2>
+          <p className="muted">Send some leads to particular people. The first rule that fits is used; everyone else is shared out in turn.</p>
+          {a.rules.map((r, i) => (
+            <div className="rule" key={i}>
+              <select aria-label="Match on" value={r.field} onChange={(e) => change({ rules: put(a.rules, i, { field: e.target.value, value: '' }) })}>{RULE_FIELDS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+              <span>is</span>
+              <select aria-label="Value" value={r.value} onChange={(e) => change({ rules: put(a.rules, i, { value: e.target.value }) })}><option value="">Choose</option>{[...new Set([r.value, ...options(r.field)])].filter(Boolean).map((x) => <option key={x} value={x}>{r.field === 'utm_source' ? x : nice(x)}</option>)}</select>
+              <span>goes to</span>
+              <Drop className="chip" title="People" label={<>{r.users.length ? r.users.map((id) => users.find((u) => u.id === id)?.name).filter(Boolean).join(', ') : 'Choose people'}<Icon name="down" size={14} /></>}>
+                <div className="pick-list pad">{people.map((u) => <label key={u.id} className="check"><input type="checkbox" checked={r.users.includes(u.id)} onChange={(e) => change({ rules: put(a.rules, i, { users: e.target.checked ? [...r.users, u.id] : r.users.filter((x) => x !== u.id) }) })} />{u.name}</label>)}</div>
+              </Drop>
+              <IconBtn icon="trash" size={15} label="Remove rule" onClick={() => change({ rules: a.rules.filter((_, n) => n !== i) })} />
+            </div>
+          ))}
+          <div><Btn icon="plus" onClick={() => change({ rules: [...a.rules, { field: 'campaign', value: '', users: [] }] })}>Add rule</Btn></div>
+        </section>
+      )}
+      {bar}
+    </>
+  );
+}
+
+function Messages() {
+  const [v, set, bar] = useDraft('templates');
+  return (
+    <>
+      <section className="card stack">
+        <h2>Ready-made messages</h2>
+        <p className="muted">Used for WhatsApp and email. These are filled in by themselves: {'{first_name} {my_name} {interest} {course} {city}'}</p>
+        {v.templates.map((t, i) => (
+          <div className="template" key={i}>
+            <div className="row"><input aria-label="Message name" value={t.name} onChange={(e) => set({ templates: put(v.templates, i, { name: e.target.value }) })} /><IconBtn icon="trash" size={16} label="Remove message" onClick={() => set({ templates: v.templates.filter((_, n) => n !== i) })} /></div>
+            <textarea rows={3} aria-label={`Text of ${t.name}`} value={t.body} onChange={(e) => set({ templates: put(v.templates, i, { body: e.target.value }) })} />
+          </div>
+        ))}
+        <div><Btn icon="plus" onClick={() => set({ templates: [...v.templates, { name: 'New message', body: 'Hi {first_name}, ' }] })}>Add message</Btn></div>
+      </section>
+      {bar}
+    </>
+  );
+}
+
+/* ── Where leads come from ──────────────────────────────────────────────── */
+
+function Sources() {
+  const { settings, setSettings, toast } = useApp();
+  const { data, error, reload } = useLoad('/system/sync', { every: 15_000 });
+  const [busy, save] = useSave();
+  const [ask, setAsk] = useState(false);
+  const url = settings.inboundKey ? `${window.location.origin}/api/inbound/${settings.inboundKey}` : '';
+  const setKey = async (on) => { const r = await save(() => api.put('/settings', { newInboundKey: on }), on ? 'New address made' : 'Address switched off'); if (r) { setSettings(r.settings); setAsk(false); } };
+  return (
+    <>
+      <section className="card stack">
+        <h2>menler.in</h2>
+        {error && <Problem text={error} retry={reload} />}
+        {data && (!data.on ? <p className="warn">Reading from the website is switched off on this server.</p> : (
+          <>
+            <p>{data.lastError ? <span className="late">The last check failed: {data.lastError}</span> : data.lastRunAt ? `Working. Last checked ${ago(data.lastRunAt)}.` : 'Reading the website for the first time.'}</p>
+            <p className="muted">Sign-ups and payments are picked up every 30 seconds. The same phone or email always stays one lead.</p>
+            <div><Btn icon="refresh" busy={busy} onClick={async () => { const r = await save(() => api.post('/system/sync')); if (r) { toast(r.result ? `${num(r.result.leads)} sign-ups and ${num(r.result.payments)} payments read` : 'Already checking'); reload(); leadChanged(); } }}>Check now</Btn></div>
+          </>
+        ))}
+      </section>
+      <section className="card stack">
+        <h2>Other tools</h2>
+        <p className="muted">Meta lead forms, Zapier and others can post leads to a private address. Send name, phone, email, campaign and source.</p>
+        {url ? <><pre className="secret">{url}</pre><div className="row"><Btn onClick={() => navigator.clipboard.writeText(url).then(() => toast('Copied'))}>Copy address</Btn><Btn onClick={() => setAsk(true)}>Replace address</Btn></div></> : <div><Btn busy={busy} onClick={() => setKey(true)}>Make an address</Btn></div>}
+      </section>
+      {ask && <Confirm title="Replace this address?" yes="Replace address" danger busy={busy} onClose={() => setAsk(false)} onYes={() => setKey(true)}><p>The old one stops working straight away. Any tool using it must be given the new one.</p></Confirm>}
+    </>
+  );
+}
+
+/* ── Bringing in a file ─────────────────────────────────────────────────── */
+
+const COLUMNS = [
+  ['name', 'Name', /^(full ?)?name$|^contact name/], ['phone', 'Phone', /phone|mobile|whatsapp/], ['email', 'Email', /e-?mail/], ['stage', 'Stage', /stage|status/],
+  ['owner', 'Owner', /owner|assigned|agent|counsell?or/], ['createdAt', 'Came in on', /creat|added|^date/], ['changedAt', 'Last changed on', /updat|last (activity|contact)|modified/],
+  ['source', 'Source', /^(lead )?source$/], ['utm_source', 'UTM source', /utm.?source/], ['campaign', 'Campaign', /campaign|workshop/], ['tags', 'Tags', /tag/], ['program', 'Course', /program|course/],
+  ['city', 'City', /city|location/], ['background', 'Background', /background|profession/], ['college', 'College', /college|university/], ['lostReason', 'Lost reason', /lost|reason/], ['note', 'Note', /note|remark|comment|description/],
+];
+const CHUNK = 500;
+
+function Import() {
+  const { refresh } = useApp();
+  const input = useRef(null);
+  const [file, setFile] = useState(null);
+  const [map, setMap] = useState({});
+  const [overwrite, setOverwrite] = useState(true);
+  const [check, setCheck] = useState(null);
+  const [done, setDone] = useState(null);
+  const [progress, setProgress] = useState(0);
+  const [error, setError] = useState('');
+
+  const read = async (f) => {
+    if (!f) return;
+    setError(''); setCheck(null); setDone(null);
+    if (!/\.(csv|txt)$/i.test(f.name)) { setError('Choose a CSV file. In Excel or Google Sheets, use “Download” or “Save as” and pick CSV.'); return; }
+    const rows = parseCsv(await f.text());
+    if (rows.length < 2) { setError('That file has no rows under its headings.'); return; }
+    const [head, ...body] = rows;
+    const used = new Set();
+    const guess = {};
+    for (const [k, , re] of COLUMNS) {
+      const i = head.findIndex((h, n) => !used.has(n) && re.test(h.trim().toLowerCase()));
+      if (i >= 0) { guess[k] = String(i); used.add(i); }
+    }
+    setFile({ name: f.name, head, body }); setMap(guess);
+  };
+  const send = async (dryRun) => {
+    const total = { added: 0, updated: 0, skipped: 0, unknown: { stages: {}, owners: {} } };
+    const rows = file.body.map((r) => Object.fromEntries(Object.entries(map).filter(([, i]) => i !== '').map(([k, i]) => [k, r[i] || ''])));
+    setError(''); setProgress(0.01);
+    try {
+      for (let i = 0; i < rows.length; i += CHUNK) {
+        const r = await api.post('/system/import', { rows: rows.slice(i, i + CHUNK), overwrite, dryRun });
+        for (const k of ['added', 'updated', 'skipped']) total[k] += r[k];
+        for (const bag of ['stages', 'owners']) for (const [n, c] of Object.entries(r.unknown[bag])) total.unknown[bag][n] = (total.unknown[bag][n] || 0) + c;
+        setProgress(Math.min(1, (i + CHUNK) / rows.length));
+      }
+      if (dryRun) setCheck(total); else { setDone(total); setFile(null); leadChanged(); refresh(); }
+    } catch (e) { setError(`${e.message}${dryRun ? '' : ' Some rows may already be in. Running the same file again is safe: nobody is added twice.'}`); }
+    setProgress(0);
+  };
+  const remap = (k, v) => { setMap({ ...map, [k]: v }); setCheck(null); };
+  const list = (bag) => Object.entries(bag).map(([n, c]) => `${n} (${c})`).join(', ');
+  const ready = map.phone || map.email;
+  return (
+    <section className="card stack">
+      <h2>Bring leads in from a file</h2>
+      <p className="muted">To move from Amplifeed: export your contacts there as CSV, then choose the file here. People already in the CRM are matched by phone or email, so nobody is doubled. Add your sales team under Team first, with the same names, so each lead keeps its owner.</p>
+      {done && <p className="good-note"><Icon name="check" size={16} />Done. {num(done.added)} people added and {num(done.updated)} updated.{done.skipped ? ` ${num(done.skipped)} rows had no phone or email and were left out.` : ''}</p>}
+      {error && <Problem text={error} />}
+      <div className="row"><input ref={input} type="file" accept=".csv,.txt" hidden onChange={(e) => { read(e.target.files[0]); e.target.value = ''; }} /><Btn icon="upload" kind={file ? '' : 'primary'} onClick={() => input.current.click()}>{file ? 'Choose another file' : 'Choose a CSV file'}</Btn>{file && <span>{file.name}, {num(file.body.length)} rows</span>}</div>
+      {file && (
+        <>
+          <h3>Which column is which?</h3>
+          <div className="form-grid">{COLUMNS.map(([k, label]) => (
+            <Field key={k} label={label} hint={map[k] ? `For example: ${file.body.find((r) => r[map[k]])?.[map[k]]?.slice(0, 40) || 'empty'}` : ''}><select value={map[k] || ''} onChange={(e) => remap(k, e.target.value)}><option value="">Not in this file</option>{file.head.map((h, i) => <option key={i} value={String(i)}>{h || `Column ${i + 1}`}</option>)}</select></Field>
+          ))}</div>
+          <label className="check"><input type="checkbox" checked={overwrite} onChange={(e) => { setOverwrite(e.target.checked); setCheck(null); }} />For people already here, use the stage and owner from this file</label>
+          {check && (
+            <div className="check-result">
+              <p><strong>{num(check.added)}</strong> new people, <strong>{num(check.updated)}</strong> already here, <strong>{num(check.skipped)}</strong> rows left out (no phone or email).</p>
+              {Object.keys(check.unknown.owners).length > 0 && <p className="warn">No account with these names, so their leads keep the owner they have now or stay unassigned: {list(check.unknown.owners)}</p>}
+              {Object.keys(check.unknown.stages).length > 0 && <p className="warn">No stage with these names, so the stage is not changed: {list(check.unknown.stages)}</p>}
+            </div>
+          )}
+          {progress > 0 && <span className="bar-track"><i style={{ width: `${progress * 100}%` }} /></span>}
+          <div className="row"><Btn kind={check ? '' : 'primary'} disabled={!ready || progress > 0} onClick={() => send(true)}>Check the file</Btn>{check && <Btn kind="primary" disabled={progress > 0} onClick={() => send(false)}>Bring in {num(check.added + check.updated)} people</Btn>}{!ready && <span className="late">Choose the phone or email column.</span>}</div>
+        </>
+      )}
+    </section>
+  );
+}
+
+function Records() {
+  const audit = useLoad('/system/audit');
+  const bin = useLoad('/leads/deleted');
+  const [busy, save] = useSave();
+  return (
+    <>
+      <section className="card">
+        <h2>Deleted leads</h2>
+        {!bin.data ? <Loading rows={2} /> : bin.data.leads.length ? <ul className="plain">{bin.data.leads.map((l) => <li key={l._id}><span>{l.name || l.phone}<small>{l.phone} · deleted {ago(l.deletedAt)}</small></span><Btn busy={busy} onClick={() => save(() => api.post(`/leads/${l._id}/restore`), 'Lead restored').then(() => { bin.reload(); leadChanged(); })}>Restore</Btn></li>)}</ul> : <p className="muted">Nothing has been deleted.</p>}
+      </section>
+      <section className="card">
+        <h2>Admin history</h2>
+        {!audit.data ? <Loading rows={4} /> : audit.data.rows.length ? <ul className="plain">{audit.data.rows.map((r) => <li key={r._id}><span>{r.action}{r.detail && `: ${r.detail}`}<small>{r.user?.name || 'System'} · {fmtWhen(r.at)}</small></span></li>)}</ul> : <Empty title="No changes yet" />}
+      </section>
+    </>
+  );
+}
+
+const TABS = [['pipeline', 'Pipeline', Pipeline], ['sharing', 'Assigning leads', Sharing], ['messages', 'Messages', Messages], ['sources', 'Lead sources', Sources], ['import', 'Import', Import], ['records', 'History', Records]];
+export default function Settings() {
+  const { tab = 'pipeline' } = useParams();
+  const Page = (TABS.find(([k]) => k === tab) || TABS[0])[2];
+  return (
+    <>
+      <div className="page-head"><h1>Settings</h1></div>
+      <nav className="tabs" aria-label="Settings">{TABS.map(([k, l]) => <NavLink key={k} to={`/settings/${k}`} className={({ isActive }) => (isActive || (k === 'pipeline' && Page === Pipeline) ? 'active' : '')}>{l}</NavLink>)}</nav>
+      <div className="stack narrow"><Page key={tab} /></div>
+    </>
+  );
+}
