@@ -9,7 +9,7 @@
     "dev": "node --watch index.js",
     "admin": "node scripts/createAdmin.mjs",
     "demo": "node scripts/demo.mjs",
-    "test": "node --test tests/crm.test.js"
+    "test": "node --test tests/crm.test.js tests/filterText.test.js"
   },
   "engines": { "node": ">=20" },
   "dependencies": {

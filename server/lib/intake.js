@@ -142,6 +142,8 @@ export function addRegistration(batch, rec, { channel }) {
   // A second number on a later sign-up is worth keeping: it may be the one that gets answered.
   if (phoneKey(rec.phone) && phoneKey(rec.phone) !== lead.phoneKey) row.answers.other_phone = rec.phone;
 
+  if (rec.campaign && !lead.campaigns.includes(rec.campaign)) lead.campaigns.push(rec.campaign);
+
   if (known) {
     Object.assign(known, row);
     lead.markModified('registrations');
@@ -149,7 +151,6 @@ export function addRegistration(batch, rec, { channel }) {
   }
   lead.registrations.push(row);
   batch.byRef.set(rec.ref, lead);
-  if (rec.campaign && !lead.campaigns.includes(rec.campaign)) lead.campaigns.push(rec.campaign);
   if (rec.reportUrl) lead.reportUrl = rec.reportUrl;
   if (rec.optIn === false) lead.optIn = false;
   if (!lead.lastRegisteredAt || rec.at > lead.lastRegisteredAt) lead.lastRegisteredAt = rec.at;

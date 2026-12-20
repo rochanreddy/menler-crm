@@ -11,6 +11,9 @@ const LEASE = 5 * 60_000;
 // Never copied into the CRM: spent one-time codes, the spam trap, file paths.
 const PRIVATE = /^(otp|hp_field|pdf$|resource_pdf|items$|order_id$|leadId$|password|token)/i;
 
+// Some campaign pages do not send their name, but the page address has it.
+const campaignFromPage = (page) => /\/campaign\/([\w-]+)/.exec(String(page || ''))?.[1] || '';
+
 /** A document from the website's `leads` collection, in the CRM's own words. */
 export function fromWebsiteLead(doc) {
   const extra = doc.extra && typeof doc.extra === 'object' ? doc.extra : {};
@@ -33,7 +36,7 @@ export function fromWebsiteLead(doc) {
     background: str(doc.background, 100),
     program: str(doc.program || doc.track, 120),
     source: str(doc.source, 120) || 'website',
-    campaign: str(extra.campaign, 160),
+    campaign: str(extra.campaign, 160) || campaignFromPage(doc.page_url) || campaignFromPage(doc.page),
     label: str(extra.workshop || doc.cta_label || doc.section, 200),
     page: str(doc.page_url || doc.page, 400),
     utm_source: str(doc.utm_source, 120),

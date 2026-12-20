@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { Activity, Lead, Task, User, audit, notify } from '../lib/models.js';
 import { leadScope, requireRole, requireUser, teamIds } from '../lib/auth.js';
-import { leadFilter } from '../lib/filters.js';
+import { ORIGINS, cityKey, leadFilter } from '../lib/filters.js';
 import { applyStage, assignLeads, findDuplicate, finishTasks, log, markContacted, refreshFollowUp, scoreOf, scoreParts, setContact, setTotals } from '../lib/leads.js';
 import { Batch } from '../lib/intake.js';
 import { getSettings, stageOf } from '../lib/settings.js';
@@ -82,14 +82,43 @@ leads.get('/board', async (req, res) => {
 });
 
 // The choices in the filter bar, from what is really on this person's leads.
+// How many leads each side of the switch holds, with the other filters applied.
+leads.get('/origins', async (req, res) => {
+  const base = await where(req, { ...req.query, origin: '' });
+  const keys = Object.keys(ORIGINS);
+  const counts = await Promise.all(keys.map((k) => Lead.countDocuments({ $and: [base, ORIGINS[k]] })));
+  const origins = Object.fromEntries(keys.map((k, i) => [k, counts[i]]));
+  res.json({ origins: { '': counts.reduce((a, b) => a + b, 0), ...origins } });
+});
+
 leads.get('/facets', async (req, res) => {
   const scope = await leadScope(req.user);
   const top = (path, unwind) => Lead.aggregate([
     { $match: scope }, ...(unwind ? [{ $unwind: `$${path}` }] : []),
     { $group: { _id: `$${path}`, n: { $sum: 1 } } }, { $match: { _id: { $nin: ['', null] } } }, { $sort: { n: -1, _id: 1 } }, { $limit: 200 },
   ]).then((rows) => rows.map((r) => ({ value: r._id, n: r.n })));
-  const [source, utm_source, campaign, tag] = await Promise.all([top('source'), top('utm_source'), top('campaigns', true), top('tags', true)]);
-  res.json({ source, utm_source, campaign, tag });
+  // Typed by hand in many ways, so spellings that differ only in case are added together.
+  const typed = async (path, key) => {
+    const rows = await Lead.aggregate([{ $match: { $and: [scope, { [path]: { $nin: ['', null] } }] } }, { $group: { _id: `$${path}`, n: { $sum: 1 } } }, { $sort: { n: -1 } }]);
+    const out = new Map();
+    for (const r of rows) {
+      const k = key(r._id);
+      if (!k) continue;
+      const seen = out.get(k);
+      if (seen) seen.n += r.n; else out.set(k, { value: k, label: String(r._id).split(path === 'city' ? ',' : '\n')[0].trim(), n: r.n });
+    }
+    return [...out.values()].sort((a, b) => b.n - a.n).slice(0, 300);
+  };
+  const answer = (name) => Lead.aggregate([
+    { $match: { $and: [scope, { [`registrations.answers.${name}`]: { $exists: true } }] } }, { $unwind: '$registrations' },
+    { $group: { _id: { v: `$registrations.answers.${name}`, lead: '$_id' } } }, { $group: { _id: '$_id.v', n: { $sum: 1 } } },
+    { $match: { _id: { $nin: ['', null] } } }, { $sort: { n: -1 } }, { $limit: 30 },
+  ]).then((rows) => rows.map((r) => ({ value: String(r._id), n: r.n })));
+  const [source, utm_source, campaign, tag, utm_campaign, city, college, start, funding] = await Promise.all([
+    top('source'), top('utm_source'), top('campaigns', true), top('tags', true), top('utm_campaign'),
+    typed('city', cityKey), typed('college', (c) => String(c).trim().toLowerCase()), answer('timeline'), answer('funding'),
+  ]);
+  res.json({ source, utm_source, campaign, tag, utm_campaign, city, college, start, funding });
 });
 
 const csvCell = (v) => {
@@ -127,9 +156,13 @@ leads.post('/bulk', requireRole('admin', 'manager'), async (req, res) => {
   const match = Array.isArray(ids)
     ? { $and: [await leadScope(req.user), { _id: { $in: ids.filter(isId) } }] }
     : await where(req, filters || {});
-  const count = await Lead.countDocuments(match);
+  // The assign window: only leads nobody has, and only the first so many of them.
+  if (req.body?.unassignedOnly === true) match.$and.push({ owner: null });
+  const limit = Math.min(Math.max(Math.floor(Number(req.body?.limit)) || 0, 0), BULK_MAX);
+  const order = { newest: { createdAt: -1, _id: -1 }, oldest: { createdAt: 1, _id: 1 }, score: { score: -1, createdAt: -1, _id: -1 } }[req.body?.order] || { createdAt: -1, _id: -1 };
+  const count = limit || await Lead.countDocuments(match);
   if (count > BULK_MAX) throw fail(400, `That is ${count} leads. Narrow it to ${BULK_MAX} or fewer at a time.`);
-  const rows = await Lead.find(match);
+  const rows = await Lead.find(match).sort(order).limit(limit);
   let changed = 0;
 
   if (action === 'assign') {

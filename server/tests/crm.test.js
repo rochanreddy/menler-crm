@@ -306,3 +306,91 @@ test('five wrong passwords lock the door', async () => {
   for (let i = 0; i < 5; i++) assert.equal((await call(null, 'POST', '/auth/login', { email: 'riya@x.in', password: 'nope' })).status, 401);
   assert.equal((await call(null, 'POST', '/auth/login', { email: 'riya@x.in', password: 'password1' })).status, 429);
 });
+
+test('the source switch puts every lead in exactly one group', async () => {
+  const reg = (utm_source, utm_medium, ref = String(oid())) => ({ ref, utm_source, utm_medium, at: new Date() });
+  const add = (name, channel, ...registrations) => Lead.create({ name, channel, registrations, tags: ['origin-test'] });
+  await add('direct', 'website', reg('', ''));
+  await add('whatsapp', 'website', reg('WA_DB', 'Webinar'));
+  await add('insta bio', 'website', reg('ig', 'social'));
+  await add('only paid', 'website');
+  await add('fb ad', 'website', reg('', ''), reg('facebook', 'paid_social'));
+  await add('fb form', 'inbound', reg('fb', '', 'in:1'));
+  await add('google ad', 'website', reg('google', 'cpc'));
+  await add('google form', 'inbound', reg('google_ads', '', 'in:2'));
+  await add('both ads', 'website', reg('google', 'cpc'), reg('ig', 'paid'));
+  await add('linkedin ad', 'website', reg('linkedin', 'paid'));
+  await add('by hand', 'manual');
+  const names = async (origin) => (await call('admin', 'GET', `/leads?tag=origin-test&limit=200&origin=${origin}`)).data.leads.map((l) => l.name).sort();
+  assert.deepEqual(await names('website'), ['direct', 'insta bio', 'only paid', 'whatsapp']);
+  assert.deepEqual(await names('meta'), ['both ads', 'fb ad', 'fb form']);
+  assert.deepEqual(await names('google'), ['google ad', 'google form']);
+  assert.deepEqual(await names('other'), ['by hand', 'linkedin ad']);
+  assert.deepEqual((await call('admin', 'GET', '/leads/origins?tag=origin-test&origin=meta')).data.origins, { '': 11, website: 4, meta: 3, google: 2, other: 2 });
+  assert.equal((await call('riya', 'GET', '/leads/origins?tag=origin-test')).data.origins[''], 0);
+});
+
+test('a campaign page that does not send its name is read from the address', async () => {
+  await raw('leads').insertMany([
+    websiteLead({ phone: '9333300001', email: '', source: 'campaign-ai-x', page: '/campaign/ai-claude-generalist/?a=1', extra: {} }),
+    websiteLead({ phone: '9333300002', email: '', page: '/campaign/other', extra: { campaign: 'named' } }),
+    websiteLead({ phone: '9333300003', email: '', page: '/courses', extra: {} }),
+  ]);
+  await syncOnce();
+  const of = async (p) => [...(await Lead.findOne({ phoneKey: p })).campaigns];
+  assert.deepEqual(await of('9333300001'), ['ai-claude-generalist']);
+  assert.deepEqual(await of('9333300002'), ['named']);
+  assert.deepEqual(await of('9333300003'), []);
+});
+
+test('the assigning filters find the right people', async () => {
+  const add = (name, o) => Lead.create({ name, channel: 'website', tags: ['f-test'], ...o });
+  const reg = (answers = {}) => ({ ref: String(oid()), at: new Date(), answers });
+  await add('stu', { background: 'Student', city: 'Bengaluru', phoneKey: '9111100001', registrations: [reg({ timeline: 'Immediately' }), reg()] });
+  await add('dev', { background: 'working professional (tech)', city: 'bangalore, Karnataka', phoneKey: '9111100002', reportUrl: 'x', callCount: 3, registrations: [reg()] });
+  await add('eng', { background: 'Working Professional (Engineering)', city: 'New Delhi', college: 'IIT JAMMU', phoneKey: '442071838750', registrations: [reg(), reg(), reg()] });
+  await add('ops', { background: 'Working Professional (Non-Tech)', city: 'Pune', college: 'IIT Jammu ', callCount: 1 });
+  await add('own', { background: 'Founder / Business Owner', score: 40 });
+  await add('odd', { background: 'Retired', score: 70 });
+  await add('blank', {});
+  const find = async (q) => (await call('admin', 'GET', `/leads?tag=f-test&limit=200&${q}`)).data.leads.map((l) => l.name).sort().join();
+  assert.equal(await find('work=student'), 'stu');
+  assert.equal(await find('work=tech'), 'dev,eng');
+  assert.equal(await find('work=professional,owner'), 'ops,own');
+  assert.equal(await find('work=other'), 'odd');
+  assert.equal(await find('work=unknown'), 'blank');
+  assert.equal(await find('city=bangalore'), 'dev,stu');
+  assert.equal(await find('city=delhi,pune'), 'eng,ops');
+  assert.equal(await find('college=iit jammu'), 'eng,ops');
+  assert.equal(await find('city=.*'), '');
+  assert.equal(await find('start=Immediately'), 'stu');
+  assert.equal(await find('signups=2'), 'eng,stu');
+  assert.equal(await find('signups=3'), 'eng');
+  assert.equal(await find('signups=1'), 'blank,dev,odd,ops,own');
+  assert.equal(await find('calls=1'), 'ops');
+  assert.equal(await find('calls=3'), 'dev');
+  assert.equal(await find('test=yes'), 'dev');
+  assert.equal(await find('reach=abroad'), 'eng');
+  assert.equal(await find('reach=email'), 'blank,odd,ops,own');
+  assert.equal(await find('heat=hotwarm'), 'odd,own');
+  const f = (await call('admin', 'GET', '/leads/facets')).data;
+  assert.equal(f.city.find((c) => c.value === 'bangalore').n, 2);
+  assert.equal(f.college.find((c) => c.value === 'iit jammu').n, 2);
+  assert.deepEqual(f.start, [{ value: 'Immediately', n: 1 }]);
+});
+
+test('assigning a filtered group takes only as many as asked, and only free ones', async () => {
+  await User.updateOne({ _id: people.sam._id }, { active: true }); // an earlier test switched Sam off
+  for (let i = 1; i <= 7; i++) await Lead.create({ name: `share ${i}`, channel: 'website', tags: ['share-test'], score: i, createdAt: new Date(Date.now() - i * 1000), owner: i === 7 ? people.boss._id : null });
+  const send = (who, body) => call(who, 'POST', '/leads/bulk', { filters: { tag: 'share-test' }, action: 'share', unassignedOnly: true, ...body });
+  const r = await send('admin', { value: [String(people.riya._id), String(people.sam._id)], limit: 4, order: 'score' });
+  assert.equal(r.data.changed, 4);
+  const at = async (id) => (await Lead.find({ tags: 'share-test', owner: id })).map((l) => l.name).sort().join();
+  assert.equal(await at(people.riya._id), 'share 4,share 6');
+  assert.equal(await at(people.sam._id), 'share 3,share 5');
+  assert.equal(await at(people.boss._id), 'share 7');
+  assert.equal(await at(null), 'share 1,share 2');
+  assert.equal((await send('boss', { value: [String(people.sam._id)], limit: 1 })).status, 403);
+  assert.equal((await send('riya', { value: [String(people.riya._id)], limit: 1 })).status, 403);
+  assert.equal((await send('admin', { value: [String(people.riya._id)] })).data.changed, 2);
+});

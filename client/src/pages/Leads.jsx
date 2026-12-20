@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { ago, api, daysSince, fmtDate, fmtShort, fmtWhen, istDay, leadChanged, nice, num, query, rupees, telLink } from '../lib.js';
+import { addDays, ago, api, daysSince, fmtDate, fmtShort, fmtWhen, istDay, leadChanged, nice, num, query, rupees, telLink } from '../lib.js';
 import { Avatar, Btn, Choose, Confirm, Drop, Empty, Field, Heat, Icon, IconBtn, Loading, Modal, Problem, StagePill, useApp, useLoad, useSave } from '../ui.jsx';
+import { readFilter } from '../filterText.js';
 import { StageDialog, needsDialog } from '../LeadPanel.jsx';
 
-const FILTERS = ['q', 'stage', 'source', 'utm_source', 'campaign', 'owner', 'tag', 'program', 'dateField', 'from', 'to', 'followup', 'heat', 'paid', 'contact', 'stuck', 'lostReason', 'channel'];
+const FILTERS = ['q', 'stage', 'source', 'utm_source', 'campaign', 'owner', 'tag', 'program', 'dateField', 'from', 'to', 'followup', 'heat', 'paid', 'contact', 'stuck', 'lostReason', 'channel', 'origin', 'work', 'city', 'college', 'start', 'funding', 'signups', 'calls', 'test', 'reach', 'utm_campaign'];
+const MORE = ['source', 'signups', 'utm_source', 'utm_campaign', 'tag', 'paid', 'lostReason', 'followup', 'stuck', 'college', 'funding', 'calls', 'test', 'reach'];
 const opt = (pairs) => pairs.map(([value, label]) => ({ value, label }));
 const DATE_FIELDS = opt([['createdAt', 'Came in'], ['lastRegisteredAt', 'Last signed up'], ['assignedAt', 'Assigned'], ['lastContactedAt', 'Last contacted'], ['stageChangedAt', 'Stage changed'], ['wonAt', 'Won'], ['nextFollowUpAt', 'Follow-up due']]);
 
@@ -20,15 +22,77 @@ function useFilters() {
   return { params, filters, set, active: FILTERS.filter((k) => k !== 'dateField' && filters[k]).length };
 }
 
+/* ── Where they came from ───────────────────────────────────────────────── */
+
+const ORIGINS = [['', 'All leads'], ['website', 'menler.in'], ['meta', 'Meta ads'], ['google', 'Google ads'], ['other', 'Other sources']];
+const ORIGIN_HELP = {
+  website: 'Signed up on menler.in without clicking an ad: direct visits, WhatsApp, colleges and shared links.',
+  meta: 'Came from a paid Facebook or Instagram ad.',
+  google: 'Came from a paid Google or YouTube ad.',
+  other: 'Other ads, imported files, other tools and leads added by hand.',
+};
+
+function OriginSwitch({ filters, set }) {
+  const { data } = useLoad(`/leads/origins?${query({ ...filters, origin: '' })}`, { on: ['lead-changed'] });
+  return (
+    <div className="origin">
+      <div className="seg" role="group" aria-label="Where leads came from">
+        {ORIGINS.map(([k, label]) => <button key={k} type="button" aria-pressed={filters.origin === k} title={ORIGIN_HELP[k]} onClick={() => set({ origin: k })}>{label}{data && <span>{num(data.origins[k])}</span>}</button>)}
+      </div>
+      {ORIGIN_HELP[filters.origin] && <small className="muted">{ORIGIN_HELP[filters.origin]}</small>}
+    </div>
+  );
+}
+
 /* ── Filter bar ─────────────────────────────────────────────────────────── */
+
+const EXAMPLES = ['students from Hyderabad last 7 days not assigned', 'working professionals who want to start immediately', 'Meta ads in Bangalore, not contacted', 'signed up more than once, took the aptitude test', 'portfolio campaign from 1 July to 31 July', 'hot and warm, payment not finished'];
+
+/** Type a filter in plain words and press Enter. It replaces the filters that are set. */
+function WriteFilter({ ctx, filters, set }) {
+  const [text, setText] = useState('');
+  const [read, setRead] = useState(null);
+  const now = JSON.stringify(Object.fromEntries(FILTERS.map((k) => [k, filters[k]])));
+  const run = (t) => {
+    const r = readFilter(t, ctx);
+    const next = Object.fromEntries(FILTERS.map((k) => [k, r.filters[k] || '']));
+    // "Not" cannot be done, and leaving it out would show exactly the wrong people.
+    const apply = t.trim() && !r.negative && r.understood.length > 0;
+    if (apply || !t.trim()) set(next);
+    setRead(t.trim() ? { ...r, applied: apply ? JSON.stringify(next) : now, apply } : null);
+  };
+  const r = read && read.applied === now ? read : null; // gone once a filter is changed another way
+  return (
+    <>
+      <form className="write" role="search" onSubmit={(e) => { e.preventDefault(); run(text); }}>
+        <input type="text" enterKeyHint="go" aria-label="Write a filter in your own words" placeholder="Write a filter: students from Hyderabad last 7 days" value={text} onChange={(e) => setText(e.target.value)} />
+        <button type="submit" className="btn" disabled={!ctx.ready}>{ctx.ready ? 'Apply' : 'Loading…'}</button>
+        <Drop className="chip" align="right" label="Examples" title="Examples of filters you can write">
+          {(close) => <div className="drop-list">{EXAMPLES.map((x) => <button key={x} type="button" className="drop-item" onClick={() => { setText(x); run(x); close(); }}><span className="grow">{x}</span></button>)}<p className="muted pad">Use any profession, city, college, campaign, course, stage, date, owner or source.</p></div>}
+        </Drop>
+      </form>
+      {r && (
+        <p className="read" role="status">
+          {r.negative ? <span className="late">Leaving people out with “not” or “except” does not work here, so nothing was changed. Write who you do want to see.</span> : (
+            <>
+              {r.apply && <span>Showing: <b>{r.understood.join(' · ')}</b></span>}
+              {r.unknown.length > 0 && <span className="late">{r.apply ? 'Left out, not understood' : 'Not understood'}: “{r.unknown.join(' ')}”.</span>}
+              {r.unknown.length > 0 && !filters.q && <button type="button" className="link" onClick={() => { set({ q: r.unknown.join(' ') }); }}>Look for a person called “{r.unknown.join(' ')}”</button>}
+            </>
+          )}
+        </p>
+      )}
+    </>
+  );
+}
 
 function FilterBar({ filters, set, active }) {
   const { settings, users, me } = useApp();
-  const { data: facets } = useLoad('/leads/facets', { on: ['lead-changed'] });
+  const { data: facets, error: facetsError } = useLoad('/leads/facets', { on: ['lead-changed'] });
   const { data: views, reload } = useLoad('/views');
   const [naming, setNaming] = useState(false);
   const [q, setQ] = useState(filters.q);
-  const [more, setMore] = useState(() => ['utm_source', 'tag', 'program', 'paid', 'lostReason', 'followup', 'stuck'].some((k) => filters[k]));
+  const [more, setMore] = useState(() => MORE.some((k) => filters[k]));
   const [, save] = useSave();
   const from = useRef(filters.q);
   useEffect(() => { if (filters.q !== from.current) { from.current = filters.q; setQ(filters.q); } }, [filters.q]);
@@ -38,16 +102,34 @@ function FilterBar({ filters, set, active }) {
     return () => clearTimeout(t);
   }, [q]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const facet = (k) => (facets?.[k] || []).map((x) => ({ value: x.value, label: k === 'utm_source' || k === 'tag' ? x.value : nice(x.value), n: x.n })).filter((x) => !x.value.includes(','));
+  const facet = (k) => (facets?.[k] || []).map((x) => ({ value: x.value, label: x.label || (['utm_source', 'utm_campaign', 'tag', 'start', 'funding'].includes(k) ? x.value : nice(x.value)), n: x.n })).filter((x) => !x.value.includes(','));
   const pick = (k, label, options, single) => <Choose key={k} label={label} options={options} single={single} value={filters[k]} onChange={(v) => set({ [k]: v })} />;
   const people = [{ value: 'none', label: 'Not assigned' }, ...users.filter((u) => me.role === 'admin' || u.inTeam).map((u) => ({ value: u.id, label: u.active ? u.name : `${u.name} (left)` }))];
   const apply = (v) => set(Object.fromEntries(FILTERS.map((k) => [k, v.filters?.[k] || ''])));
   const dates = filters.from || filters.to;
   const field = DATE_FIELDS.find((d) => d.value === (filters.dateField || 'createdAt')).label;
 
+  const today = istDay();
+  const since = (day) => ({ from: day, to: today, dateField: '' });
+  const came = (day) => filters.from === day && filters.to === today && (filters.dateField || 'createdAt') === 'createdAt';
+  // One tap on, one tap off. They add up with each other and with every filter below.
+  const quick = [
+    ...(me.role === 'sales' ? [] : [['Not assigned', filters.owner === 'none', { owner: 'none' }, { owner: '' }]]),
+    ['Today', came(today), since(today), { from: '', to: '' }],
+    ['Last 7 days', came(addDays(today, -6)), since(addDays(today, -6)), { from: '', to: '' }],
+    ['Last 30 days', came(addDays(today, -29)), since(addDays(today, -29)), { from: '', to: '' }],
+    ['Not contacted', filters.contact === 'untouched', { contact: 'untouched' }, { contact: '' }],
+    ['Hot and warm', filters.heat === 'hotwarm', { heat: 'hotwarm' }, { heat: '' }],
+    ['Payment not finished', filters.paid === 'failed', { paid: 'failed' }, { paid: '' }],
+  ];
+
   return (
     <div className="filters">
-      <input className="filter-search" type="search" placeholder="Filter by name, phone or email" aria-label="Filter by name, phone or email" value={q} onChange={(e) => setQ(e.target.value)} />
+      <div className="filter-top">
+        <input className="filter-search" type="search" placeholder="Filter by name, phone or email" aria-label="Filter by name, phone or email" value={q} onChange={(e) => setQ(e.target.value)} />
+        <WriteFilter ctx={{ settings, facets: facets || {}, users: users.filter((u) => me.role === 'admin' || u.inTeam), ready: !!facets || !!facetsError }} filters={filters} set={set} />
+        <div className="chips quick" role="group" aria-label="Quick filters">{quick.map(([label, on, yes, no]) => <button key={label} type="button" className={`chip${on ? ' on' : ''}`} aria-pressed={on} onClick={() => set(on ? no : yes)}>{on && <Icon name="check" size={13} />}{label}</button>)}</div>
+      </div>
       <div className="chips">
         <Drop className="chip" label={<><Icon name="star" size={14} />Saved<Icon name="down" size={14} /></>} title="Saved filters">
           {(close) => (
@@ -65,8 +147,11 @@ function FilterBar({ filters, set, active }) {
         </Drop>
         {pick('stage', 'Stage', settings.stages.map((s) => ({ value: s.key, label: s.label, color: s.color })))}
         {me.role !== 'sales' && pick('owner', 'Owner', people)}
-        {pick('source', 'Source', facet('source'))}
         {pick('campaign', 'Campaign', facet('campaign'))}
+        {pick('program', 'Course', settings.courses.map((c) => ({ value: c.key, label: c.label })))}
+        {pick('work', 'Profession', opt([['student', 'Student'], ['graduate', 'Graduate'], ['tech', 'Working, tech'], ['professional', 'Working, non-tech'], ['owner', 'Business owner or freelancer'], ['other', 'Other'], ['unknown', 'Not given']]))}
+        {pick('city', 'City', facet('city'))}
+        {pick('start', 'Wants to start', facet('start'))}
         <Drop className={`chip${dates ? ' on' : ''}`} label={<><span className="chip-text">{dates ? `${field}: ${[filters.from, filters.to].map((d) => (d ? fmtShort(`${d}T12:00:00+05:30`) : '…')).join(' to ')}` : 'Date'}</span><Icon name="down" size={14} /></>} title="Date">
           <div className="pad stack">
             <Field label="Which date"><select value={filters.dateField || 'createdAt'} onChange={(e) => set({ dateField: e.target.value })}>{DATE_FIELDS.map((d) => <option key={d.value} value={d.value}>{d.label}</option>)}</select></Field>
@@ -74,13 +159,20 @@ function FilterBar({ filters, set, active }) {
             {dates && <Btn onClick={() => set({ from: '', to: '', dateField: '' })}>Clear dates</Btn>}
           </div>
         </Drop>
-        {pick('heat', 'Hot or cold', opt([['hot', 'Hot'], ['warm', 'Warm'], ['cold', 'Cold']]), true)}
-        {pick('contact', 'Contacted', opt([['untouched', 'Not contacted yet'], ['touched', 'Contacted']]), true)}
         {more && (
           <>
+            {pick('source', 'Source', facet('source'))}
+            {pick('heat', 'Hot or cold', opt([['hotwarm', 'Hot and warm'], ['hot', 'Hot'], ['warm', 'Warm'], ['cold', 'Cold']]), true)}
+            {pick('signups', 'Signed up', opt([['1', 'Once'], ['2', '2 or more times'], ['3', '3 or more times']]), true)}
+            {pick('contact', 'Contacted', opt([['untouched', 'Not contacted yet'], ['touched', 'Contacted']]), true)}
             {pick('followup', 'Follow-up', opt([['overdue', 'Overdue'], ['today', 'Due today'], ['upcoming', 'Later'], ['none', 'None set']]), true)}
             {pick('paid', 'Payments', opt([['course', 'Paid for a course'], ['any', 'Paid anything'], ['failed', 'Payment not finished'], ['none', 'Paid nothing']]), true)}
-            {pick('program', 'Course', settings.courses.map((c) => ({ value: c.key, label: c.label })))}
+            {pick('funding', 'How they will pay', facet('funding'))}
+            {pick('college', 'College', facet('college'))}
+            {pick('test', 'Aptitude test', opt([['yes', 'Took the test'], ['no', 'Did not take it']]), true)}
+            {pick('calls', 'Calls made', opt([['0', 'None'], ['1', '1 or 2'], ['3', '3 or more']]), true)}
+            {pick('reach', 'Reach them by', opt([['phone', 'Has a phone number'], ['email', 'Email only'], ['abroad', 'Number outside India']]), true)}
+            {pick('utm_campaign', 'Ad or message name', facet('utm_campaign'))}
             {pick('utm_source', 'UTM source', facet('utm_source'))}
             {pick('tag', 'Tag', facet('tag'))}
             {pick('lostReason', 'Lost because', settings.lostReasons.map((r) => ({ value: r, label: r })))}
@@ -194,6 +286,46 @@ function BulkBar({ picked, all, total, filters, onAll, onClear }) {
       )}
       {sheet === 'delete' && <Confirm title={`Delete ${num(n)} ${n === 1 ? 'lead' : 'leads'}?`} yes={`Delete ${num(n)} ${n === 1 ? 'lead' : 'leads'}`} danger busy={busy} onClose={() => setSheet('')} onYes={() => go('delete', null, 'deleted')}><p>They disappear from every list and report. An admin can bring them back from Settings.</p></Confirm>}
     </div>
+  );
+}
+
+/** Shares out whatever the filters show: how many, which first, and between whom. */
+function AssignSheet({ filters, onClose }) {
+  const { me, assignable, toast } = useApp();
+  const held = filters.owner && filters.owner !== 'none'; // moving leads that belong to someone
+  const [spare, setSpare] = useState(!held);
+  const [people, setPeople] = useState([]);
+  const [order, setOrder] = useState('newest');
+  const [want, setWant] = useState('');
+  const [busy, save] = useSave();
+  const all = useLoad(`/leads?${query({ ...filters, limit: 1 })}`);
+  const free = useLoad(held ? null : `/leads?${query({ ...filters, owner: 'none', limit: 1 })}`);
+  const plate = useLoad(me.role === 'admin' ? '/users/load' : null);
+  const found = spare ? free.data?.total : all.data?.total;
+  const n = Math.min(want === '' ? found || 0 : Math.max(0, Math.floor(Number(want)) || 0), found || 0);
+  const share = (id) => { const i = people.indexOf(id); return i < 0 ? 0 : Math.ceil((n - i) / people.length); };
+  const flip = (id) => setPeople((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+  const sales = [...assignable].sort((a, b) => (b.role === 'sales') - (a.role === 'sales'));
+  const go = async () => {
+    const r = await save(() => api.post('/leads/bulk', { filters, action: 'share', value: people, limit: n, order, unassignedOnly: spare }));
+    if (r) { toast(`${num(r.changed)} ${r.changed === 1 ? 'lead' : 'leads'} assigned`); leadChanged(); onClose(); }
+  };
+  return (
+    <Modal title="Assign leads" size="small" onClose={onClose} footer={<><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" busy={busy} disabled={!n || !people.length} onClick={go}>{n && people.length ? `Assign ${num(n)} ${n === 1 ? 'lead' : 'leads'}` : 'Assign'}</Btn></>}>
+      <div className="stack">
+        <p>{found === undefined ? 'Counting…' : <><b>{num(found)}</b> {found === 1 ? 'lead matches' : 'leads match'} your filters{spare ? ' and nobody has them yet' : ''}.</>}</p>
+        {!held && all.data && free.data && all.data.total > free.data.total && <label className="check"><input type="checkbox" checked={spare} onChange={(e) => setSpare(e.target.checked)} />Leave out the {num(all.data.total - free.data.total)} someone already has</label>}
+        <div className="two">
+          <Field label="How many"><input type="number" min="1" max={found || 1} inputMode="numeric" placeholder={found ? `All ${num(found)}` : ''} value={want} onChange={(e) => setWant(e.target.value)} /></Field>
+          <Field label="Which first"><select value={order} onChange={(e) => setOrder(e.target.value)}><option value="newest">Newest</option><option value="oldest">Oldest</option><option value="score">Highest score</option></select></Field>
+        </div>
+        <div>
+          <p className="muted">Choose one person, or several to split them equally.</p>
+          <div className="pick-list">{sales.map((u) => <label key={u.id} className="check"><input type="checkbox" checked={people.includes(u.id)} onChange={() => flip(u.id)} /><Avatar name={u.name} size={26} /><span>{u.name}{plate.data && <small className="muted"> {num(plate.data.load[u.id]?.open)} open now</small>}</span>{people.includes(u.id) && n > 0 && <em>+{num(share(u.id))}</em>}</label>)}</div>
+          {!sales.some((u) => u.role === 'sales') && <p className="muted">No salespeople yet. Add them on the Team page first.</p>}
+        </div>
+      </div>
+    </Modal>
   );
 }
 
@@ -314,6 +446,7 @@ export default function Leads() {
   const { me } = useApp();
   const { params, filters, set, active } = useFilters();
   const [adding, setAdding] = useState(false);
+  const [assigning, setAssigning] = useState(false);
   const [busy, save] = useSave();
   const board = params.get('view') === 'board';
   return (
@@ -323,10 +456,13 @@ export default function Leads() {
         <div className="seg" role="group" aria-label="View"><button type="button" aria-pressed={!board} onClick={() => set({ view: '' })}>List</button><button type="button" aria-pressed={board} onClick={() => set({ view: 'board' })}>Pipeline</button></div>
         <span className="grow" />
         {me.role === 'admin' && <Btn icon="download" busy={busy} onClick={() => save(() => api.download(`/leads/export?${query(filters)}`, `menler-leads-${istDay()}.csv`), 'Download ready')}>Export</Btn>}
-        <Btn icon="plus" kind="primary" onClick={() => setAdding(true)}>Add lead</Btn>
+        <Btn icon="plus" kind={me.role === 'sales' ? 'primary' : undefined} onClick={() => setAdding(true)}>Add lead</Btn>
+        {me.role !== 'sales' && <Btn icon="user" kind="primary" onClick={() => setAssigning(true)}>Assign leads</Btn>}
       </div>
+      <OriginSwitch filters={filters} set={set} />
       <FilterBar filters={filters} set={set} active={active} />
       {board ? <Board filters={filters} /> : <List filters={filters} params={params} set={set} active={active} />}
+      {assigning && <AssignSheet filters={filters} onClose={() => setAssigning(false)} />}
       {adding && <AddLead onClose={() => setAdding(false)} />}
     </>
   );
