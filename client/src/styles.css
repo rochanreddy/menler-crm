@@ -419,8 +419,16 @@ tr:last-child td { border-bottom: 0; }
    thing lands on top. A light sweep rather than a blink, which is calmer on a
    table of forty blocks all pulsing at once. */
 /* Column headings and stage names are known before the data is, so they are
-   shown for real — only what is still being fetched is grey. */
+   shown for real — only what is still being fetched is grey.
+   Nothing is drawn for the first third of a second: most answers arrive inside
+   it, and a placeholder seen for one frame is worse than no placeholder. */
 .skeleton { display: contents; }
+.skeleton > * { opacity: 0; animation: wait-in .25s ease-out .3s forwards; }
+.starting { display: grid; place-items: center; opacity: 0; animation: wait-in .25s ease-out .3s forwards; }
+.starting.inside { min-height: 220px; }
+.starting i { width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--accent); animation: spin .7s linear infinite; }
+@keyframes wait-in { to { opacity: 1; } }
+@keyframes spin { to { transform: rotate(360deg); } }
 .sk { display: block; flex: none; background: var(--sunk); position: relative; overflow: hidden; }
 .sk::after { content: ''; position: absolute; inset: 0; transform: translateX(-100%);
   background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--card) 70%, transparent), transparent);
@@ -509,4 +517,9 @@ tr:last-child td { border-bottom: 0; }
   .toasts { bottom: 80px; }
   .load { width: 100%; }
 }
-@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+  /* These fade in from nothing, so without their animation they would never
+     appear at all. Shown at once instead. */
+  .skeleton > *, .starting { opacity: 1 !important; }
+}

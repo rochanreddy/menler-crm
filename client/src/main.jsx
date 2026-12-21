@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { ago, api, getToken, setToken } from './lib.js';
-import { Avatar, Ctx, Drop, Field, Icon, Loading, Modal, Problem, Wordmark, useApp, useLoad, useSave } from './ui.jsx';
+import { Avatar, Ctx, Drop, Field, Icon, Modal, Problem, Starting, Wordmark, useApp, useLoad, useSave } from './ui.jsx';
 import LeadPanel from './LeadPanel.jsx';
 import Today from './pages/Today.jsx';
 import Leads from './pages/Leads.jsx';
@@ -181,7 +181,7 @@ function Frame({ setMe, onOut }) {
       <div className="main">
         <header className="top"><Search /><Bell /><Me setMe={setMe} onOut={onOut} /></header>
         <main className="page">
-          <Suspense fallback={<Loading />}>
+          <Suspense fallback={<Starting inside />}>
             <Routes>
               <Route path="/" element={<Today />} />
               <Route path="/leads" element={<Leads />} />
@@ -235,7 +235,7 @@ function Signed({ me, setMe, onOut }) {
   }), [me, settings, users, refresh, toast, theme, openLead, queue]);
 
   if (error && !settings) return <main className="login"><Problem text={error} retry={refresh} /></main>;
-  if (!settings) return <main className="login"><Loading /></main>;
+  if (!settings) return <main className="login"><Starting /></main>;
   return (
     <Ctx.Provider value={value}>
       <Frame setMe={setMe} onOut={onOut} />

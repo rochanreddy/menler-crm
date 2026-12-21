@@ -150,9 +150,20 @@ export const Loading = ({ rows = 5 }) => <div className="loading" aria-label="Lo
 export const Sk = ({ w = '100%', h = 12, r = 6, className = '' }) => (
   <span className={`sk ${className}`} style={{ width: typeof w === 'number' ? `${w}px` : w, height: h, borderRadius: r }} />
 );
-/** Wraps a screen's worth of skeleton, and tells a screen reader to wait. */
+/**
+ * Wraps a screen's worth of skeleton, and tells a screen reader to wait.
+ * Held back for a third of a second by CSS: when the answer comes quickly the
+ * screen simply appears, rather than flashing a placeholder on the way past.
+ */
 export const Skeleton = ({ label = 'Loading', children }) => (
   <div className="skeleton" role="status" aria-busy="true" aria-label={label}>{children}</div>
+);
+
+/** The moment before the app itself is ready. Also held back, and quiet. */
+export const Starting = ({ inside }) => (
+  <div className={`starting${inside ? ' inside' : ''}`} role="status" aria-label="Loading">
+    {inside ? <i /> : <Wordmark size={26} note="CRM" />}
+  </div>
 );
 
 /** A window over the page. Escape and the backdrop close it; focus goes in and comes back. */
