@@ -414,6 +414,24 @@ tr:last-child td { border-bottom: 0; }
 .loading { display: grid; gap: 10px; width: 100%; }
 .loading i { height: 44px; border-radius: 10px; background: var(--sunk); animation: pulse 1.3s ease-in-out infinite alternate; }
 @keyframes pulse { to { opacity: .45; } }
+
+/* Skeletons: the shape of the screen in grey, so nothing moves when the real
+   thing lands on top. A light sweep rather than a blink, which is calmer on a
+   table of forty blocks all pulsing at once. */
+/* Column headings and stage names are known before the data is, so they are
+   shown for real — only what is still being fetched is grey. */
+.skeleton { display: contents; }
+.sk { display: block; flex: none; background: var(--sunk); position: relative; overflow: hidden; }
+.sk::after { content: ''; position: absolute; inset: 0; transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--card) 70%, transparent), transparent);
+  animation: sweep 1.4s ease-in-out infinite; }
+.sk-gap { margin-top: 6px; }
+.skeleton .who span, .skeleton .person-skeleton .grow { display: block; min-width: 0; width: 100%; }
+.person-skeleton { display: flex; align-items: center; gap: 12px; width: 100%; padding: 10px 12px; }
+.skeleton .lead-card { cursor: default; }
+.skeleton .lead-card:hover { border-color: var(--line); }
+@keyframes sweep { to { transform: translateX(100%); } }
+@media (prefers-reduced-motion: reduce) { .sk::after { display: none; } }
 .toasts { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 100; display: grid; gap: 8px; justify-items: center; pointer-events: none; }
 .toast { display: flex; gap: 9px; align-items: center; padding: 10px 16px; border-radius: 10px; background: #26215c; color: #fff; box-shadow: var(--shadow); max-width: 92vw; }
 .toast.bad { background: #8f1d17; }

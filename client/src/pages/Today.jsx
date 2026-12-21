@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom';
 import { ago, fmtTime, fmtWhen, nice, num, outcomeLabel, telLink } from '../lib.js';
-import { Avatar, Empty, Heat, Icon, Loading, Problem, StagePill, useApp, useLoad } from '../ui.jsx';
+import { Avatar, Empty, Heat, Icon, Problem, Sk, Skeleton, StagePill, useApp, useLoad } from '../ui.jsx';
 import { Progress } from '../charts.jsx';
 
 export function PersonRow({ lead, ids, line, late, owner }) {
@@ -29,10 +29,49 @@ function Group({ title, count, hint, rows, line, late, more, owner }) {
   );
 }
 
+/* The greeting is already known, so only the lists below it are waited for. */
+function TodaySkeleton({ name, hour }) {
+  const group = (rows) => (
+    <section className="card">
+      <div className="section-head"><h2><Sk w={108} h={16} /></h2></div>
+      <ul className="people">
+        {Array.from({ length: rows }, (_, i) => (
+          <li className="person" key={i}>
+            <span className="person-skeleton">
+              <Sk w={36} h={36} r="50%" />
+              <span className="grow"><Sk w={`${52 + ((i * 19) % 28)}%`} h={14} /><Sk w={`${40 + ((i * 11) % 34)}%`} h={11} className="sk-gap" /></span>
+              <span className="person-meta"><Sk w={96} h={22} r={99} /><Sk w={58} h={21} r={99} /></span>
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+  return (
+    <>
+      <div className="page-head"><h1>Good {hour < 12 ? 'morning' : hour < 17 ? 'afternoon' : 'evening'}, {name}</h1></div>
+      <Skeleton label="Loading your day">
+        <div className="today">
+          <div className="stack">{group(3)}{group(2)}</div>
+          <aside className="stack">
+            <section className="card">
+              <h2><Sk w={84} h={16} /></h2>
+              <div className="stack"><Sk w="100%" h={10} r={99} /><Sk w="100%" h={10} r={99} /></div>
+            </section>
+          </aside>
+        </div>
+      </Skeleton>
+    </>
+  );
+}
+
 export default function Today() {
   const { me } = useApp();
   const { data, error, reload } = useLoad('/today', { on: ['lead-changed'], every: 60_000 });
-  if (!data) return error ? <Problem text={error} retry={reload} /> : <Loading rows={8} />;
+  if (!data) {
+    return error ? <Problem text={error} retry={reload} />
+      : <TodaySkeleton name={me.name.split(' ')[0]} hour={new Date(Date.now() + 19800_000).getUTCHours()} />;
+  }
   const { stats } = data;
   const team = me.role !== 'sales';
   const hour = new Date(Date.now() + 19800_000).getUTCHours();

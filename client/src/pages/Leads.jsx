@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { addDays, ago, api, dayLabel, dayValue, daysSince, fmtDate, fmtShort, fmtWhen, istDay, leadChanged, nice, num, query, relative, rupees, telLink } from '../lib.js';
-import { Avatar, Btn, Choose, Confirm, Drop, Empty, Field, Heat, Icon, IconBtn, Loading, Modal, Problem, StagePill, useApp, useLoad, useSave } from '../ui.jsx';
+import { Avatar, Btn, Choose, Confirm, Drop, Empty, Field, Heat, Icon, IconBtn, Modal, Problem, Sk, Skeleton, StagePill, useApp, useLoad, useSave } from '../ui.jsx';
 import { readFilter } from '../filterText.js';
 import { StageDialog, needsDialog } from '../LeadPanel.jsx';
 
@@ -404,6 +404,39 @@ function AssignSheet({ filters, active, onClose }) {
 
 const COLUMNS = [['name', 'Name'], [null, 'Phone'], ['stage', 'Stage'], ['owner', 'Owner'], ['score', 'Score'], ['nextFollowUpAt', 'Follow-up'], [null, 'Came from'], ['createdAt', 'Came in'], ['lastContactedAt', 'Last contact'], ['paidTotal', 'Paid']];
 
+/* The same table, in grey, so the page does not jump when the leads arrive. */
+function ListSkeleton({ many, rows = 10 }) {
+  const cols = COLUMNS.filter(([, l]) => many || l !== 'Owner');
+  return (
+    <Skeleton label="Loading leads">
+      <div className="table-wrap tall">
+        <table className="leads">
+          <thead>
+            <tr>{many && <th className="tick-cell" />}{cols.map(([, l]) => <th key={l} className={l === 'Name' ? 'c-name' : undefined}>{l}</th>)}</tr>
+          </thead>
+          <tbody>
+            {Array.from({ length: rows }, (_, i) => (
+              <tr key={i}>
+                {many && <td className="tick-cell"><Sk w={16} h={16} r={4} /></td>}
+                <td className="c-name"><div className="who"><Sk w={34} h={34} r="50%" /><span className="grow"><Sk w={`${58 + ((i * 13) % 32)}%`} h={13} /><Sk w={`${44 + ((i * 7) % 30)}%`} h={11} className="sk-gap" /></span></div></td>
+                <td className="c-phone"><Sk w={92} h={13} /></td>
+                <td className="c-stage"><Sk w={104} h={22} r={99} /></td>
+                {many && <td className="c-owner"><Sk w={66} h={13} /></td>}
+                <td className="c-score"><Sk w={62} h={21} r={99} /></td>
+                <td className="c-follow"><Sk w={78} h={13} /></td>
+                <td><Sk w={86} h={13} /></td>
+                <td className="c-date"><Sk w={72} h={13} /></td>
+                <td className="c-date"><Sk w={60} h={13} /></td>
+                <td><Sk w={48} h={13} /></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Skeleton>
+  );
+}
+
 function List({ filters, params, set, active }) {
   const { me, openLead, nameOf } = useApp();
   const page = Number(params.get('page')) || 1;
@@ -414,7 +447,7 @@ function List({ filters, params, set, active }) {
   const [all, setAll] = useState(false);
   const key = JSON.stringify(filters);
   useEffect(() => { setPicked([]); setAll(false); }, [key, page]);
-  if (!data) return error ? <Problem text={error} retry={reload} /> : <Loading rows={10} />;
+  if (!data) return error ? <Problem text={error} retry={reload} /> : <ListSkeleton many={me.role !== 'sales'} />;
   const many = me.role !== 'sales';
   const ids = data.leads.map((l) => l._id);
   const toggle = (id) => { setAll(false); setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id])); };
@@ -463,6 +496,32 @@ function List({ filters, params, set, active }) {
 
 /* ── Board ──────────────────────────────────────────────────────────────── */
 
+/* The real columns with their real names and colours, holding grey cards: the
+   stages are already known, so only the leads in them have to be waited for. */
+function BoardSkeleton({ stages }) {
+  return (
+    <Skeleton label="Loading the pipeline">
+      <div className="board">
+        {stages.map((s, i) => (
+          <section key={s.key} className="column" style={{ '--c': s.color }}>
+            <header><i /><h2>{s.label}</h2><Sk w={26} h={18} r={99} /></header>
+            <div className="cards">
+              {Array.from({ length: [3, 2, 2, 1, 1][i] ?? 1 }, (_, n) => (
+                <span key={n} className="lead-card">
+                  <span className="lc-top"><Sk w={`${54 + ((n * 17) % 26)}%`} h={14} /><Sk w={54} h={19} r={99} /></span>
+                  <Sk w="62%" h={12} className="sk-gap" />
+                  <Sk w="46%" h={12} className="sk-gap" />
+                  <span className="lc-foot"><Sk w={48} h={11} /><Sk w={62} h={11} /></span>
+                </span>
+              ))}
+            </div>
+          </section>
+        ))}
+      </div>
+    </Skeleton>
+  );
+}
+
 function Board({ filters }) {
   const { settings, openLead, nameOf, me, toast } = useApp();
   const [per, setPer] = useState(20);
@@ -470,7 +529,7 @@ function Board({ filters }) {
   const [over, setOver] = useState('');
   const [ask, setAsk] = useState(null);
   const held = useRef(null);
-  if (!data) return error ? <Problem text={error} retry={reload} /> : <Loading rows={8} />;
+  if (!data) return error ? <Problem text={error} retry={reload} /> : <BoardSkeleton stages={settings.stages} />;
   const drop = async (stage) => {
     const lead = held.current;
     setOver(''); held.current = null;

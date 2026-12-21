@@ -142,6 +142,19 @@ export const Empty = ({ title, children, action }) => <div className="empty"><st
 export const Problem = ({ text, retry }) => <div className="problem" role="alert"><Icon name="alert" /><span>{text}</span>{retry && <Btn onClick={retry}>Try again</Btn>}</div>;
 export const Loading = ({ rows = 5 }) => <div className="loading" aria-label="Loading">{Array.from({ length: rows }, (_, i) => <i key={i} />)}</div>;
 
+/**
+ * One grey block standing in for something still loading. Give it the size of
+ * the thing it replaces: a skeleton is only worth having if the screen does
+ * not jump when the real content lands on top of it.
+ */
+export const Sk = ({ w = '100%', h = 12, r = 6, className = '' }) => (
+  <span className={`sk ${className}`} style={{ width: typeof w === 'number' ? `${w}px` : w, height: h, borderRadius: r }} />
+);
+/** Wraps a screen's worth of skeleton, and tells a screen reader to wait. */
+export const Skeleton = ({ label = 'Loading', children }) => (
+  <div className="skeleton" role="status" aria-busy="true" aria-label={label}>{children}</div>
+);
+
 /** A window over the page. Escape and the backdrop close it; focus goes in and comes back. */
 export function Modal({ title, onClose, children, footer, size = '' }) {
   const box = useRef(null);
