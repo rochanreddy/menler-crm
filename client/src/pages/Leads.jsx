@@ -86,11 +86,9 @@ function WriteFilter({ ctx, filters, set }) {
   );
 }
 
-function FilterBar({ filters, set, active }) {
+function FilterBar({ filters, set, active, views, reload, onSave }) {
   const { settings, users, me } = useApp();
   const { data: facets, error: facetsError } = useLoad('/leads/facets', { on: ['lead-changed'] });
-  const { data: views, reload } = useLoad('/views');
-  const [naming, setNaming] = useState(false);
   const [q, setQ] = useState(filters.q);
   const [more, setMore] = useState(() => MORE.some((k) => filters[k]));
   const [, save] = useSave();
@@ -133,6 +131,8 @@ function FilterBar({ filters, set, active }) {
         <div className="chips quick" role="group" aria-label="Quick filters">{quick.map(([label, on, yes, no]) => <button key={label} type="button" className={`chip${on ? ' on' : ''}`} aria-pressed={on} onClick={() => set(on ? no : yes)}>{on && <Icon name="check" size={13} />}{label}</button>)}</div>
       </div>
       <div className="chips">
+        {/* The way in on a narrow screen; the board beside the list replaces it on a wide one. */}
+        <span className="saved-chip">
         <Drop className="chip" label={<><Icon name="star" size={14} />Saved<Icon name="down" size={14} /></>} title="Saved filters">
           {(close) => (
             <div className="drop-list">
@@ -143,10 +143,11 @@ function FilterBar({ filters, set, active }) {
                 </div>
               ))}
               {views && !views.views.length && <p className="muted pad">Set some filters, then save them here.</p>}
-              {active > 0 && <button type="button" className="drop-clear" onClick={() => { close(); setNaming(true); }}>Save these filters</button>}
+              {active > 0 && <button type="button" className="drop-clear" onClick={() => { close(); onSave(); }}>Save these filters</button>}
             </div>
           )}
         </Drop>
+        </span>
         {pick('stage', 'Stage', settings.stages.map((s) => ({ value: s.key, label: s.label, color: s.color })))}
         {me.role !== 'sales' && pick('owner', 'Owner', people)}
         {pick('campaign', 'Campaign', facet('campaign'))}
@@ -183,11 +184,70 @@ function FilterBar({ filters, set, active }) {
           </>
         )}
         <button type="button" className="link" onClick={() => setMore(!more)}>{more ? 'Fewer filters' : 'More filters'}</button>
-        {active > 0 && <button type="button" className="link" onClick={() => setNaming(true)}><Icon name="star" size={13} />Save this filter</button>}
+        {active > 0 && <button type="button" className="link" onClick={onSave}><Icon name="star" size={13} />Save this filter</button>}
         {active > 0 && <button type="button" className="link" onClick={() => { from.current = ''; setQ(''); set(Object.fromEntries(FILTERS.map((k) => [k, '']))); }}>Clear all</button>}
       </div>
-      {naming && <SaveView onClose={() => setNaming(false)} filters={filters} onDone={() => { setNaming(false); reload(); }} />}
     </div>
+  );
+}
+
+/* ── The saved-filter board beside the list ─────────────────────────────── */
+
+const SHUT = 'menler-crm-saved-shut';
+
+/** True when the list is showing exactly what this saved filter asks for. */
+const showing = (view, filters) => FILTERS.every((k) => (view.filters?.[k] || '') === (filters[k] || ''));
+
+function SavedBoard({ filters, set, active, views, reload, onSave }) {
+  const { me } = useApp();
+  const [shut, setShut] = useState(() => localStorage.getItem(SHUT) === '1');
+  const [, save] = useSave();
+  const shutter = (v) => { setShut(v); localStorage.setItem(SHUT, v ? '1' : '0'); };
+  const clear = () => set(Object.fromEntries(FILTERS.map((k) => [k, ''])));
+  const apply = (v) => set(Object.fromEntries(FILTERS.map((k) => [k, v.filters?.[k] || ''])));
+  const rows = views?.views || [];
+  const mine = rows.filter((v) => v.owner === me.id);
+  const theirs = rows.filter((v) => v.owner !== me.id);
+
+  if (shut) {
+    return (
+      <div className="saved-shut">
+        <button type="button" className="icon-btn" title="Show saved filters" aria-label="Show saved filters" onClick={() => shutter(false)}><Icon name="star" size={17} /></button>
+      </div>
+    );
+  }
+  const group = (title, list) => list.length > 0 && (
+    <>
+      <p className="saved-group">{title}</p>
+      {list.map((v) => (
+        <div key={v._id} className={`saved-row${showing(v, filters) ? ' on' : ''}`}>
+          <button type="button" className="saved-item" aria-pressed={showing(v, filters)} onClick={() => apply(v)}>
+            <span className="grow">{v.name}</span>
+            {v.shared && <em>Shared</em>}
+          </button>
+          {(v.owner === me.id || me.role === 'admin') && (
+            <IconBtn icon="x" size={14} label={`Delete ${v.name}`} onClick={() => save(() => api.del(`/views/${v._id}`), 'Saved filter deleted').then(reload)} />
+          )}
+        </div>
+      ))}
+    </>
+  );
+  return (
+    <aside className="saved-board" aria-label="Saved filters">
+      <div className="saved-head">
+        <h2>Saved filters<span>{rows.length}</span></h2>
+        <IconBtn icon="left" size={16} label="Hide saved filters" onClick={() => shutter(true)} />
+      </div>
+      <Btn icon="star" kind={active > 0 ? 'primary' : undefined} disabled={!active} onClick={onSave}>{active > 0 ? 'Save this filter' : 'Set a filter to save'}</Btn>
+      <div className="saved-list">
+        <div className={`saved-row${active === 0 ? ' on' : ''}`}>
+          <button type="button" className="saved-item" aria-pressed={active === 0} onClick={clear}><span className="grow">All leads</span></button>
+        </div>
+        {group('Mine', mine)}
+        {group(me.role === 'sales' ? 'Shared with me' : 'Shared with the team', theirs)}
+        {views && !rows.length && <p className="muted pad">Nothing saved yet. Set some filters on the right, then save them here to come back to in one click.</p>}
+      </div>
+    </aside>
   );
 }
 
@@ -460,7 +520,9 @@ export default function Leads() {
   const { params, filters, set, active } = useFilters();
   const [adding, setAdding] = useState(false);
   const [assigning, setAssigning] = useState(false);
+  const [naming, setNaming] = useState(false);
   const [busy, save] = useSave();
+  const { data: views, reload } = useLoad('/views');
   const board = params.get('view') === 'board';
   return (
     <>
@@ -472,9 +534,15 @@ export default function Leads() {
         <Btn icon="plus" kind={me.role === 'sales' ? 'primary' : undefined} onClick={() => setAdding(true)}>Add lead</Btn>
         {me.role !== 'sales' && <Btn icon="user" kind="primary" onClick={() => setAssigning(true)}>Assign leads</Btn>}
       </div>
-      <OriginSwitch filters={filters} set={set} />
-      <FilterBar filters={filters} set={set} active={active} />
-      {board ? <Board filters={filters} /> : <List filters={filters} params={params} set={set} active={active} />}
+      <div className="with-saved">
+        <SavedBoard filters={filters} set={set} active={active} views={views} reload={reload} onSave={() => setNaming(true)} />
+        <div className="with-saved-main">
+          <OriginSwitch filters={filters} set={set} />
+          <FilterBar filters={filters} set={set} active={active} views={views} reload={reload} onSave={() => setNaming(true)} />
+          {board ? <Board filters={filters} /> : <List filters={filters} params={params} set={set} active={active} />}
+        </div>
+      </div>
+      {naming && <SaveView onClose={() => setNaming(false)} filters={filters} onDone={() => { setNaming(false); reload(); }} />}
       {assigning && <AssignSheet filters={filters} active={active} onClose={() => setAssigning(false)} />}
       {adding && <AddLead onClose={() => setAdding(false)} />}
     </>

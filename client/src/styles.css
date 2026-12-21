@@ -190,6 +190,30 @@ tr:last-child td { border-bottom: 0; }
 .leads tbody tr:hover { background: var(--sunk); }
 .leads tbody tr.on { background: var(--accent-soft); }
 .tick-cell { width: 40px; min-width: 40px; padding-right: 0; }
+/* ── Saved filters, beside the list ─────────────────────────────────────── */
+.with-saved { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 14px; align-items: start; }
+.with-saved-main { min-width: 0; }
+.saved-board { width: 228px; background: var(--card); border: 1px solid var(--line); border-radius: var(--r); padding: 12px; display: flex; flex-direction: column; gap: 10px; position: sticky; top: 12px; max-height: calc(100dvh - 120px); }
+.saved-head { display: flex; align-items: center; gap: 8px; }
+.saved-head h2 { font-size: 13px; letter-spacing: .04em; text-transform: uppercase; color: var(--dim); margin: 0; flex: 1; display: flex; align-items: center; gap: 7px; }
+.saved-head h2 span { background: var(--sunk); color: var(--dim); border-radius: 20px; padding: 1px 7px; font-size: 11px; letter-spacing: 0; }
+.saved-list { overflow: auto; margin: 0 -4px; padding: 0 4px; display: flex; flex-direction: column; gap: 1px; }
+.saved-group { font-size: 11px; letter-spacing: .05em; text-transform: uppercase; color: var(--dim); margin: 10px 0 2px; }
+.saved-row { display: flex; align-items: center; border-radius: 8px; }
+.saved-row:hover { background: var(--sunk); }
+.saved-row.on { background: var(--accent-soft); }
+.saved-item { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; background: none; border: 0; color: inherit; font: inherit; text-align: left; padding: 7px 8px; border-radius: 8px; cursor: pointer; }
+.saved-row.on .saved-item { color: var(--accent); font-weight: 600; }
+.saved-item .grow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.saved-item em { font-style: normal; font-size: 10px; color: var(--dim); background: var(--sunk); border-radius: 20px; padding: 1px 6px; }
+.saved-row .icon-btn { opacity: 0; flex: none; }
+.saved-row:hover .icon-btn, .saved-row .icon-btn:focus-visible { opacity: 1; }
+.saved-shut { position: sticky; top: 12px; }
+/* No room for the board: the Saved chip in the filter bar is the way in. */
+.saved-chip { display: contents; }
+@media (max-width: 1100px) { .saved-board, .saved-shut { display: none; } }
+@media (min-width: 1101px) { .saved-chip { display: none; } }
+
 .who { display: flex; align-items: center; gap: 10px; min-width: 186px; max-width: 266px; }
 .who > span:last-child { min-width: 0; }
 /* The list scrolls inside its own box, so the left-right slider is always on screen.
