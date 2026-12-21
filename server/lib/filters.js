@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { DAY, dayEnd, dayStart, escapeRe, isDay, isId, list, phoneKey, str, todayEnd, todayStart } from './util.js';
+import { DAY, dayEnd, dayStart, escapeRe, filterDay, isId, list, phoneKey, str, todayEnd, todayStart } from './util.js';
 import { stagesOfKind } from './settings.js';
 
 const DATE_FIELDS = ['createdAt', 'lastRegisteredAt', 'assignedAt', 'lastContactedAt', 'stageChangedAt', 'wonAt', 'nextFollowUpAt'];
@@ -69,8 +69,10 @@ export function leadFilter(q = {}, settings) {
 
   const field = DATE_FIELDS.includes(q.dateField) ? q.dateField : 'createdAt';
   const range = {};
-  if (isDay(q.from)) range.$gte = dayStart(q.from);
-  if (isDay(q.to)) range.$lt = dayEnd(q.to);
+  const from = filterDay(q.from);
+  const to = filterDay(q.to);
+  if (from) range.$gte = dayStart(from);
+  if (to) range.$lt = dayEnd(to);
   if (Object.keys(range).length) and.push({ [field]: range });
 
   const open = stagesOfKind(settings, 'open');

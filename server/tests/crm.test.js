@@ -7,7 +7,7 @@ import { Activity, Lead, Notification, Task, User } from '../lib/models.js';
 import { hashPassword } from '../lib/auth.js';
 import { courseOf, DEFAULTS, saveSettings } from '../lib/settings.js';
 import { syncOnce } from '../lib/sync.js';
-import { phoneKey } from '../lib/util.js';
+import { istDay, phoneKey } from '../lib/util.js';
 import { sheetDate } from '../routes/admin.js';
 
 const DB = `menler_crm_test_${process.pid}`;
@@ -555,4 +555,31 @@ test('a payment recorded by hand for a workshop is money, but not a course sale'
   assert.equal(after.paidTotal, 99);
   assert.equal(after.paidCourse, 0, 'a workshop is not a course sale');
   assert.equal(after.stage, 'l2', 'so the lead does not jump to Won');
+});
+
+test('a saved filter with a rolling window still means the same thing a month later', async () => {
+  const day = (n) => new Date(Date.now() - n * 86400_000);
+  for (const n of [1, 3, 10, 40]) await Lead.create({ name: `roll ${n}`, channel: 'website', tags: ['roll-test'], createdAt: day(n) });
+
+  // What the "Last 7 days" button and the typed filter both save.
+  const saved = { tag: 'roll-test', from: '-6d', to: 'today' };
+  const r = await call('admin', 'POST', '/views', { name: 'Last week, rolling', filters: saved });
+  assert.equal(r.status, 201, JSON.stringify(r.data).slice(0, 150));
+  assert.equal(r.data.view.filters.from, '-6d', 'the offset is stored, not the date it means today');
+
+  const names = async (q) => (await call('admin', 'GET', `/leads?${new URLSearchParams(q)}&limit=50`)).data.leads.map((l) => l.name).sort().join();
+  assert.equal(await names(saved), 'roll 1,roll 3', 'it counts back from today');
+
+  // The same filter written out as fixed dates is the thing that goes stale.
+  const fixedFrom = istDay(new Date(Date.now() - 6 * 86400_000));
+  assert.equal(await names({ tag: 'roll-test', from: fixedFrom, to: istDay() }), 'roll 1,roll 3', 'both agree today');
+
+  // Reopened a month on, the rolling one has moved with the calendar and the fixed one has not.
+  const monthOn = { tag: 'roll-test', from: fixedFrom, to: istDay(new Date(Date.now() + 30 * 86400_000)) };
+  assert.equal(await names(monthOn), 'roll 1,roll 3', 'the fixed one is still stuck on that old week');
+  assert.equal(await names({ ...saved, to: 'today' }), 'roll 1,roll 3');
+
+  // And a day written as an offset resolves the same as the date it stands for.
+  assert.equal(await names({ tag: 'roll-test', from: '-40d', to: 'today' }), 'roll 1,roll 10,roll 3,roll 40');
+  assert.equal(await names({ tag: 'roll-test', from: 'today', to: 'today' }), '', 'nothing came in today');
 });

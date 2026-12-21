@@ -49,11 +49,33 @@ const IST = 5.5 * 3600_000;
 export const istDay = (d = new Date()) => new Date(new Date(d).getTime() + IST).toISOString().slice(0, 10);
 export const dayStart = (day) => new Date(`${day}T00:00:00+05:30`);
 export const addDays = (day, n) => istDay(dayStart(day).getTime() + n * DAY + 1000);
+
+/**
+ * A day in a filter is either a fixed date or one counted from today ("today",
+ * "-6d"). The relative ones are what let a saved filter still mean "the last 7
+ * days" a month after it was saved; the server works them out as it runs.
+ */
+export const relative = (v) => v === 'today' || /^[+-]\d{1,4}d$/.test(String(v || ''));
+export const dayValue = (v) => {
+  if (!v) return '';
+  if (v === 'today') return istDay();
+  const m = /^([+-]\d{1,4})d$/.exec(String(v));
+  return m ? addDays(istDay(), Number(m[1])) : v;
+};
 const f = (opts) => { const x = new Intl.DateTimeFormat('en-IN', { timeZone: TZ, ...opts }); return (d) => (d ? x.format(new Date(d)) : ''); };
 export const fmtDate = f({ day: 'numeric', month: 'short', year: 'numeric' });
 export const fmtShort = f({ day: 'numeric', month: 'short' });
 export const fmtTime = f({ hour: 'numeric', minute: '2-digit' });
 export const fmtWeekday = f({ weekday: 'short' });
+
+/** How a filter's day reads on its chip: "today", "6 days ago", or the date. */
+export function dayLabel(v) {
+  if (!v) return '…';
+  if (v === 'today') return 'today';
+  const m = /^([+-])(\d{1,4})d$/.exec(String(v));
+  if (m) return `${m[2]} ${m[2] === '1' ? 'day' : 'days'} ${m[1] === '-' ? 'ago' : 'ahead'}`;
+  return fmtShort(`${v}T12:00:00+05:30`);
+}
 export const fmtMonth = f({ month: 'long', year: 'numeric' });
 
 /** "Today, 4:30 pm", "Tomorrow, 11:00 am", "12 Dec, 5:00 pm" */

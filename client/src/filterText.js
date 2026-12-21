@@ -1,7 +1,7 @@
 // Turns a filter written in plain words into the same filters the buttons set:
 //   "students from hyderabad last 7 days not assigned"
 // Nothing is guessed silently: whatever was not understood is handed back.
-import { addDays, dayStart, istDay, nice } from './lib.js';
+import { addDays, dayStart, dayValue, istDay, nice } from './lib.js';
 
 const FIXED = [
   ['owner', 'none', 'Not assigned', 'not assigned|unassigned|not yet assigned|nobody has|no owner|without owner|free leads'],
@@ -92,7 +92,9 @@ function dates(text, today) {
     [/ (?:in |from |during )?(?:the )?(?:last|past|previous) (?:(\d{1,3}|a|one|two|three|four|five|six|seven|ten|fifteen|thirty) )?(day|week|month|year)s? /, (m) => {
       const n = m[1] ? COUNT[m[1]] || Number(m[1]) : 1;
       if (!m[1] && m[2] === 'month') { const [y, mo] = today.split('-').map(Number); const [yy, mm] = mo === 1 ? [y - 1, 12] : [y, mo - 1]; return [`${yy}-${pad(mm)}-01`, monthEnd(yy, mm)]; }
-      return n ? [addDays(today, 1 - n * { day: 1, week: 7, month: 30, year: 365 }[m[2]]), today] : null;
+      // A rolling window is kept as an offset, so saving "last 7 days" and
+      // opening it next month still means the 7 days before that day.
+      return n ? [`${1 - n * { day: 1, week: 7, month: 30, year: 365 }[m[2]]}d`, 'today'] : null;
     }],
     [/ (?:this month) /, () => [`${today.slice(0, 7)}-01`, today]],
     [/ (?:this week) /, () => [addDays(today, -((new Date(`${today}T00:00:00Z`).getUTCDay() + 6) % 7)), today]],
@@ -184,8 +186,13 @@ export function readFilter(input, { settings, users = [], facets = {} }, today =
   const d = dates(text, today);
   if (d) {
     Object.assign(filters, { from: d.from, to: d.to });
-    const say = (x) => new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: x.slice(0, 4) === today.slice(0, 4) ? undefined : 'numeric', timeZone: 'Asia/Kolkata' }).format(dayStart(x));
-    understood.push({ key: 'from', label: d.from === d.to ? `Came in ${say(d.from)}` : !d.from ? `Came in up to ${say(d.to)}` : `Came in ${say(d.from)} to ${say(d.to)}` });
+    const say = (v) => { const x = dayValue(v); return new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: x.slice(0, 4) === today.slice(0, 4) ? undefined : 'numeric', timeZone: 'Asia/Kolkata' }).format(dayStart(x)); };
+    // A rolling window is described as one, not as the two dates it happens to mean today.
+    const back = /^-(\d+)d$/.exec(d.from || '');
+    const label = back && d.to === 'today' ? `Came in the last ${Number(back[1]) + 1} days`
+      : d.from === d.to ? `Came in ${say(d.from)}`
+        : !d.from ? `Came in up to ${say(d.to)}` : `Came in ${say(d.from)} to ${say(d.to)}`;
+    understood.push({ key: 'from', label });
     text = d.rest.replace(/\s+/g, ' ');
   }
   while (eat()) { /* until nothing more is recognised */ }

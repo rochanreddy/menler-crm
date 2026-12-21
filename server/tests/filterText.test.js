@@ -25,7 +25,7 @@ const is = (text, filters) => {
 };
 
 test('plain words become filters', () => {
-  is('students from hyderabad last 7 days not assigned', { work: 'student', city: 'hyderabad', from: '2026-12-15', to: '2026-12-21', owner: 'none' });
+  is('students from hyderabad last 7 days not assigned', { work: 'student', city: 'hyderabad', from: '-6d', to: 'today', owner: 'none' });
   is('Show me all the leads from Meta ads in Bengaluru', { origin: 'meta', city: 'bangalore' });
   is('working professionals who want to start immediately', { work: 'tech,professional', start: 'Immediately' });
   is('students and graduates in pune or delhi', { work: 'student,graduate', city: 'pune,delhi' });
@@ -58,7 +58,7 @@ test('dates are read the Indian way', () => {
   is('before 1 dec', { from: '', to: '2026-11-30' });
   is('in august', { from: '2026-08-01', to: '2026-08-31' });
   is('last month', { from: '2026-11-01', to: '2026-11-30' });
-  is('last 2 weeks', { from: '2026-12-08', to: '2026-12-21' });
+  is('last 2 weeks', { from: '-13d', to: 'today' });
   is('this week', { from: '2026-12-21', to: '2026-12-21' });
   is('follow up today', { followup: 'today' });
   assert.equal(readFilter('5 dec', ctx, '2027-01-03').filters.from, '2026-12-05');

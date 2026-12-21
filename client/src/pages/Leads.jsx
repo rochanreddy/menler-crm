@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { addDays, ago, api, daysSince, fmtDate, fmtShort, fmtWhen, istDay, leadChanged, nice, num, query, rupees, telLink } from '../lib.js';
+import { addDays, ago, api, dayLabel, dayValue, daysSince, fmtDate, fmtShort, fmtWhen, istDay, leadChanged, nice, num, query, relative, rupees, telLink } from '../lib.js';
 import { Avatar, Btn, Choose, Confirm, Drop, Empty, Field, Heat, Icon, IconBtn, Loading, Modal, Problem, StagePill, useApp, useLoad, useSave } from '../ui.jsx';
 import { readFilter } from '../filterText.js';
 import { StageDialog, needsDialog } from '../LeadPanel.jsx';
@@ -110,14 +110,16 @@ function FilterBar({ filters, set, active }) {
   const field = DATE_FIELDS.find((d) => d.value === (filters.dateField || 'createdAt')).label;
 
   const today = istDay();
-  const since = (day) => ({ from: day, to: today, dateField: '' });
-  const came = (day) => filters.from === day && filters.to === today && (filters.dateField || 'createdAt') === 'createdAt';
+  // Counted from today, not written out as a date: a saved filter has to still
+  // mean "the last 7 days" when it is opened again next month.
+  const since = (ago) => ({ from: ago, to: 'today', dateField: '' });
+  const came = (ago) => filters.from === ago && filters.to === 'today' && (filters.dateField || 'createdAt') === 'createdAt';
   // One tap on, one tap off. They add up with each other and with every filter below.
   const quick = [
     ...(me.role === 'sales' ? [] : [['Not assigned', filters.owner === 'none', { owner: 'none' }, { owner: '' }]]),
-    ['Today', came(today), since(today), { from: '', to: '' }],
-    ['Last 7 days', came(addDays(today, -6)), since(addDays(today, -6)), { from: '', to: '' }],
-    ['Last 30 days', came(addDays(today, -29)), since(addDays(today, -29)), { from: '', to: '' }],
+    ['Today', came('today'), since('today'), { from: '', to: '' }],
+    ['Last 7 days', came('-6d'), since('-6d'), { from: '', to: '' }],
+    ['Last 30 days', came('-29d'), since('-29d'), { from: '', to: '' }],
     ['Not contacted', filters.contact === 'untouched', { contact: 'untouched' }, { contact: '' }],
     ['Hot and warm', filters.heat === 'hotwarm', { heat: 'hotwarm' }, { heat: '' }],
     ['Payment not finished', filters.paid === 'failed', { paid: 'failed' }, { paid: '' }],
@@ -152,10 +154,11 @@ function FilterBar({ filters, set, active }) {
         {pick('work', 'Profession', opt([['student', 'Student'], ['graduate', 'Graduate'], ['tech', 'Working, tech'], ['professional', 'Working, non-tech'], ['owner', 'Business owner or freelancer'], ['other', 'Other'], ['unknown', 'Not given']]))}
         {pick('city', 'City', facet('city'))}
         {pick('start', 'Wants to start', facet('start'))}
-        <Drop className={`chip${dates ? ' on' : ''}`} label={<><span className="chip-text">{dates ? `${field}: ${[filters.from, filters.to].map((d) => (d ? fmtShort(`${d}T12:00:00+05:30`) : '…')).join(' to ')}` : 'Date'}</span><Icon name="down" size={14} /></>} title="Date">
+        <Drop className={`chip${dates ? ' on' : ''}`} label={<><span className="chip-text">{dates ? `${field}: ${[filters.from, filters.to].map(dayLabel).join(' to ')}` : 'Date'}</span><Icon name="down" size={14} /></>} title="Date">
           <div className="pad stack">
             <Field label="Which date"><select value={filters.dateField || 'createdAt'} onChange={(e) => set({ dateField: e.target.value })}>{DATE_FIELDS.map((d) => <option key={d.value} value={d.value}>{d.label}</option>)}</select></Field>
-            <div className="two"><Field label="From"><input type="date" value={filters.from} max={filters.to} onChange={(e) => set({ from: e.target.value })} /></Field><Field label="To"><input type="date" value={filters.to} min={filters.from} onChange={(e) => set({ to: e.target.value })} /></Field></div>
+            <div className="two"><Field label="From"><input type="date" value={dayValue(filters.from)} max={dayValue(filters.to)} onChange={(e) => set({ from: e.target.value })} /></Field><Field label="To"><input type="date" value={dayValue(filters.to)} min={dayValue(filters.from)} onChange={(e) => set({ to: e.target.value })} /></Field></div>
+            {relative(filters.from) || relative(filters.to) ? <p className="muted">Counted from today, so a saved filter keeps meaning the same thing later.</p> : null}
             {dates && <Btn onClick={() => set({ from: '', to: '', dateField: '' })}>Clear dates</Btn>}
           </div>
         </Drop>
@@ -180,6 +183,7 @@ function FilterBar({ filters, set, active }) {
           </>
         )}
         <button type="button" className="link" onClick={() => setMore(!more)}>{more ? 'Fewer filters' : 'More filters'}</button>
+        {active > 0 && <button type="button" className="link" onClick={() => setNaming(true)}><Icon name="star" size={13} />Save this filter</button>}
         {active > 0 && <button type="button" className="link" onClick={() => { from.current = ''; setQ(''); set(Object.fromEntries(FILTERS.map((k) => [k, '']))); }}>Clear all</button>}
       </div>
       {naming && <SaveView onClose={() => setNaming(false)} filters={filters} onDone={() => { setNaming(false); reload(); }} />}
@@ -192,11 +196,14 @@ function SaveView({ filters, onClose, onDone }) {
   const [name, setName] = useState('');
   const [shared, setShared] = useState(false);
   const [busy, save] = useSave();
+  const fixed = (filters.from || filters.to) && !relative(filters.from) && !relative(filters.to);
   return (
     <Modal title="Save these filters" size="small" onClose={onClose} footer={<><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" busy={busy} disabled={!name.trim()} onClick={async () => { if (await save(() => api.post('/views', { name, shared, filters }), 'Filters saved')) onDone(); }}>Save filters</Btn></>}>
       <div className="stack">
         <Field label="Name"><input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Hot leads from Facebook" /></Field>
         {me.role !== 'sales' && <label className="check"><input type="checkbox" checked={shared} onChange={(e) => setShared(e.target.checked)} />Show to everyone</label>}
+        <p className="muted">Opening it later runs the same filters again, so you get whoever fits them that day — not the people who fitted them today.</p>
+        {fixed && <p className="warn"><Icon name="alert" size={16} />The dates are fixed, so this will always mean {dayLabel(filters.from)} to {dayLabel(filters.to)}. For a filter you come back to, the “Last 7 days” and “Last 30 days” buttons count from the day you open it.</p>}
       </div>
     </Modal>
   );
