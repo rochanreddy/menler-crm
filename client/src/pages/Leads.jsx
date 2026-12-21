@@ -86,12 +86,11 @@ function WriteFilter({ ctx, filters, set }) {
   );
 }
 
-function FilterBar({ filters, set, active, views, reload, onSave }) {
+function FilterBar({ filters, set, active, views, onSave, onDelete }) {
   const { settings, users, me } = useApp();
   const { data: facets, error: facetsError } = useLoad('/leads/facets', { on: ['lead-changed'] });
   const [q, setQ] = useState(filters.q);
   const [more, setMore] = useState(() => MORE.some((k) => filters[k]));
-  const [, save] = useSave();
   const from = useRef(filters.q);
   useEffect(() => { if (filters.q !== from.current) { from.current = filters.q; setQ(filters.q); } }, [filters.q]);
   useEffect(() => {
@@ -139,7 +138,7 @@ function FilterBar({ filters, set, active, views, reload, onSave }) {
               {views?.views.map((v) => (
                 <div key={v._id} className="drop-row">
                   <button type="button" className="drop-item" onClick={() => { apply(v); close(); }}><span className="grow">{v.name}</span>{v.shared && <em>Shared</em>}</button>
-                  {(v.owner === me.id || me.role === 'admin') && <IconBtn icon="x" size={14} label={`Delete ${v.name}`} onClick={() => save(() => api.del(`/views/${v._id}`), 'Saved filter deleted').then(reload)} />}
+                  {(v.owner === me.id || me.role === 'admin') && <IconBtn icon="x" size={14} label={`Delete ${v.name}`} onClick={() => { close(); onDelete(v); }} />}
                 </div>
               ))}
               {views && !views.views.length && <p className="muted pad">Set some filters, then save them here.</p>}
@@ -198,10 +197,9 @@ const SHUT = 'menler-crm-saved-shut';
 /** True when the list is showing exactly what this saved filter asks for. */
 const showing = (view, filters) => FILTERS.every((k) => (view.filters?.[k] || '') === (filters[k] || ''));
 
-function SavedBoard({ filters, set, active, views, reload, onSave }) {
+function SavedBoard({ filters, set, active, views, reload, onSave, onDelete }) {
   const { me } = useApp();
   const [shut, setShut] = useState(() => localStorage.getItem(SHUT) === '1');
-  const [, save] = useSave();
   const shutter = (v) => { setShut(v); localStorage.setItem(SHUT, v ? '1' : '0'); };
   const clear = () => set(Object.fromEntries(FILTERS.map((k) => [k, ''])));
   const apply = (v) => set(Object.fromEntries(FILTERS.map((k) => [k, v.filters?.[k] || ''])));
@@ -226,7 +224,7 @@ function SavedBoard({ filters, set, active, views, reload, onSave }) {
             {v.shared && <em>Shared</em>}
           </button>
           {(v.owner === me.id || me.role === 'admin') && (
-            <IconBtn icon="x" size={14} label={`Delete ${v.name}`} onClick={() => save(() => api.del(`/views/${v._id}`), 'Saved filter deleted').then(reload)} />
+            <IconBtn icon="x" size={14} label={`Delete ${v.name}`} onClick={() => onDelete(v)} />
           )}
         </div>
       ))}
@@ -521,6 +519,7 @@ export default function Leads() {
   const [adding, setAdding] = useState(false);
   const [assigning, setAssigning] = useState(false);
   const [naming, setNaming] = useState(false);
+  const [killing, setKilling] = useState(null);
   const [busy, save] = useSave();
   const { data: views, reload } = useLoad('/views');
   const board = params.get('view') === 'board';
@@ -535,14 +534,27 @@ export default function Leads() {
         {me.role !== 'sales' && <Btn icon="user" kind="primary" onClick={() => setAssigning(true)}>Assign leads</Btn>}
       </div>
       <div className="with-saved">
-        <SavedBoard filters={filters} set={set} active={active} views={views} reload={reload} onSave={() => setNaming(true)} />
+        <SavedBoard filters={filters} set={set} active={active} views={views} onSave={() => setNaming(true)} onDelete={setKilling} />
         <div className="with-saved-main">
           <OriginSwitch filters={filters} set={set} />
-          <FilterBar filters={filters} set={set} active={active} views={views} reload={reload} onSave={() => setNaming(true)} />
+          <FilterBar filters={filters} set={set} active={active} views={views} onSave={() => setNaming(true)} onDelete={setKilling} />
           {board ? <Board filters={filters} /> : <List filters={filters} params={params} set={set} active={active} />}
         </div>
       </div>
       {naming && <SaveView onClose={() => setNaming(false)} filters={filters} onDone={() => { setNaming(false); reload(); }} />}
+      {killing && (
+        <Confirm title={`Delete “${killing.name}”?`} yes="Delete filter" danger busy={busy} onClose={() => setKilling(null)} onYes={async () => {
+          if (await save(() => api.del(`/views/${killing._id}`), 'Saved filter deleted')) { setKilling(null); reload(); }
+        }}>
+          <p>{killing.shared && killing.owner !== me.id
+            ? 'This one is shared, so it goes for everybody who uses it, not only for you. It cannot be brought back.'
+            : killing.shared
+              ? 'Everybody can see this one, so it goes for the whole team. It cannot be brought back.'
+              : 'It cannot be brought back, though you can set the same filters again and save them.'}
+          </p>
+          <p className="muted">No leads are deleted — a saved filter is only a way of finding them.</p>
+        </Confirm>
+      )}
       {assigning && <AssignSheet filters={filters} active={active} onClose={() => setAssigning(false)} />}
       {adding && <AddLead onClose={() => setAdding(false)} />}
     </>
