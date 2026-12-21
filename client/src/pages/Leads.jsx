@@ -488,7 +488,7 @@ function Board({ filters }) {
           return (
             <section key={c.key} className={`column${over === c.key ? ' over' : ''}`} style={{ '--c': s.color }}
               onDragOver={(e) => { e.preventDefault(); if (over !== c.key) setOver(c.key); }} onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOver(''); }} onDrop={(e) => { e.preventDefault(); drop(c.key); }}>
-              <header><h2>{s.label}</h2><span>{num(c.count)}</span></header>
+              <header><i /><h2>{s.label}</h2><span>{num(c.count)}</span></header>
               <div className="cards">
                 {c.leads.map((l) => {
                   const days = daysSince(l.stageChangedAt);
