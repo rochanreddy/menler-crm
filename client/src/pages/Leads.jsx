@@ -290,7 +290,7 @@ function BulkBar({ picked, all, total, filters, onAll, onClear }) {
 }
 
 /** Shares out whatever the filters show: how many, which first, and between whom. */
-function AssignSheet({ filters, onClose }) {
+function AssignSheet({ filters, active, onClose }) {
   const { me, assignable, toast } = useApp();
   const held = filters.owner && filters.owner !== 'none'; // moving leads that belong to someone
   const [spare, setSpare] = useState(!held);
@@ -313,7 +313,13 @@ function AssignSheet({ filters, onClose }) {
   return (
     <Modal title="Assign leads" size="small" onClose={onClose} footer={<><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" busy={busy} disabled={!n || !people.length} onClick={go}>{n && people.length ? `Assign ${num(n)} ${n === 1 ? 'lead' : 'leads'}` : 'Assign'}</Btn></>}>
       <div className="stack">
-        <p>{found === undefined ? 'Counting…' : <><b>{num(found)}</b> {found === 1 ? 'lead matches' : 'leads match'} your filters{spare ? ' and nobody has them yet' : ''}.</>}</p>
+        <p>{found === undefined ? 'Counting…' : (() => {
+          const what = active ? `matching the ${active === 1 ? 'filter' : `${active} filters`} you have set` : 'on your list';
+          return spare
+            ? <><b>{num(found)}</b> of the {num(all.data?.total)} leads {what} {found === 1 ? 'is' : 'are'} not assigned to anyone yet.</>
+            : <><b>{num(found)}</b> {found === 1 ? 'lead' : 'leads'} {what}.</>;
+        })()}</p>
+        {!active && <p className="muted">To hand out a smaller group, close this and narrow the list first with the filters behind it — Stage, Owner, Campaign and the rest.</p>}
         {!held && all.data && free.data && all.data.total > free.data.total && <label className="check"><input type="checkbox" checked={spare} onChange={(e) => setSpare(e.target.checked)} />Leave out the {num(all.data.total - free.data.total)} someone already has</label>}
         <div className="two">
           <Field label="How many"><input type="number" min="1" max={found || 1} inputMode="numeric" placeholder={found ? `All ${num(found)}` : ''} value={want} onChange={(e) => setWant(e.target.value)} /></Field>
@@ -462,7 +468,7 @@ export default function Leads() {
       <OriginSwitch filters={filters} set={set} />
       <FilterBar filters={filters} set={set} active={active} />
       {board ? <Board filters={filters} /> : <List filters={filters} params={params} set={set} active={active} />}
-      {assigning && <AssignSheet filters={filters} onClose={() => setAssigning(false)} />}
+      {assigning && <AssignSheet filters={filters} active={active} onClose={() => setAssigning(false)} />}
       {adding && <AddLead onClose={() => setAdding(false)} />}
     </>
   );
