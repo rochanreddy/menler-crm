@@ -504,3 +504,55 @@ test('joining two records keeps the stricter answer about messaging', async () =
   assert.equal(after.consentNote, 'Unticked the box', 'and why');
   assert.equal(after.consentAt.toISOString().slice(0, 10), '2026-12-01', 'and when they said it');
 });
+
+test('a payment taken outside the website can be recorded by hand, and the sync leaves it alone', async () => {
+  const lead = await Lead.create({ name: 'paid by link', channel: 'website', phone: '9000000051', phoneKey: '9000000051', email: 'bylink@example.com', emailKey: 'bylink@example.com', owner: people.riya._id, stage: 'l3' });
+  await Task.create({ lead: lead._id, owner: people.riya._id, kind: 'call', dueAt: new Date(Date.now() + 86400_000), note: 'Chase the payment' });
+  await Lead.updateOne({ _id: lead._id }, { $set: { nextFollowUpAt: new Date(Date.now() + 86400_000) } });
+
+  assert.equal((await call('riya', 'POST', `/leads/${lead._id}/payment`, { amount: 0, program: 'kickstarter' })).status, 400, 'an amount is needed');
+  assert.equal((await call('riya', 'POST', `/leads/${lead._id}/payment`, { amount: 5000 })).status, 400, 'and what it is for');
+
+  const r = await call('riya', 'POST', `/leads/${lead._id}/payment`, {
+    amount: 14999, program: 'kickstarter', method: 'upi', reference: '443712289011', note: 'Link sent on WhatsApp',
+  });
+  assert.equal(r.status, 200, JSON.stringify(r.data).slice(0, 150));
+
+  const after = await Lead.findById(lead._id);
+  assert.equal(after.payments.length, 1);
+  const row = after.payments[0];
+  assert.equal(row.manual, true, 'it is marked as recorded by hand');
+  assert.equal(row.method, 'upi');
+  assert.equal(row.reference, '443712289011');
+  assert.equal(String(row.by), String(people.riya._id), 'and who recorded it is kept');
+  assert.equal(String(row.owner), String(people.riya._id), 'the sale is credited to whoever holds the lead');
+  assert.equal(after.paidCourse, 14999, 'the money counts towards courses');
+  assert.equal(after.stage, 'won', 'and a course payment wins the lead');
+  assert.equal(await Task.countDocuments({ lead: lead._id, doneAt: null }), 0, 'the open callback is closed, as with a website payment');
+
+  // The website sync must not touch, double or wipe a row it did not write.
+  await raw('leads').insertOne(websiteLead({ name: 'paid by link', phone: '9000000051', email: 'bylink@example.com' }));
+  await syncOnce();
+  const synced = await Lead.findById(lead._id);
+  assert.equal(synced.payments.length, 1, 'still one payment after the sync runs');
+  assert.equal(synced.payments[0].manual, true);
+  assert.equal(synced.paidCourse, 14999);
+
+  // Only an admin may take it back out, and only one that was added by hand.
+  assert.equal((await call('riya', 'DELETE', `/leads/${lead._id}/payment/${row.orderId}`)).status, 403);
+  const gone = await call('admin', 'DELETE', `/leads/${lead._id}/payment/${row.orderId}`);
+  assert.equal(gone.status, 200, JSON.stringify(gone.data).slice(0, 120));
+  const back = await Lead.findById(lead._id);
+  assert.equal(back.payments.length, 0);
+  assert.equal(back.paidCourse, 0, 'and the money leaves the reports with it');
+});
+
+test('a payment recorded by hand for a workshop is money, but not a course sale', async () => {
+  const lead = await Lead.create({ name: 'workshop only', channel: 'website', phone: '9000000052', phoneKey: '9000000052', owner: people.riya._id, stage: 'l2' });
+  const r = await call('riya', 'POST', `/leads/${lead._id}/payment`, { amount: 99, program: 'workshop', method: 'cash' });
+  assert.equal(r.status, 200);
+  const after = await Lead.findById(lead._id);
+  assert.equal(after.paidTotal, 99);
+  assert.equal(after.paidCourse, 0, 'a workshop is not a course sale');
+  assert.equal(after.stage, 'l2', 'so the lead does not jump to Won');
+});

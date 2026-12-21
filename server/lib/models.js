@@ -50,6 +50,13 @@ const paymentSchema = new Schema({
   dealPrice: { type: Number, default: null }, // agreed price when paying in parts
   at: Date,
   owner: ref('User'), // who had the lead when the money came in
+  // Money taken outside the website checkout — a payment link sent by hand, UPI,
+  // a bank transfer. The website sync never writes or touches these.
+  manual: { type: Boolean, default: false },
+  method: { type: String, default: '' }, // upi | card | bank | cash | link | other
+  reference: { type: String, default: '' }, // UTR, transaction id, whatever was quoted
+  by: ref('User'), // who recorded it
+  note: { type: String, default: '' },
 }, { _id: false });
 
 const leadSchema = new Schema({

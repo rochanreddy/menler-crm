@@ -188,6 +188,50 @@ function EditSheet({ lead, onClose, onDone }) {
   );
 }
 
+/* ── Money taken outside the website checkout ───────────────────────────── */
+
+const METHODS = [['upi', 'UPI'], ['link', 'Payment link'], ['card', 'Card'], ['bank', 'Bank transfer'], ['cash', 'Cash'], ['other', 'Other']];
+
+function PaymentSheet({ lead, onClose, onDone }) {
+  const { settings } = useApp();
+  const [v, set] = useState({ amount: '', program: lead.program || '', method: 'upi', reference: '', at: istDay(), dealPrice: '', note: '' });
+  const [busy, save] = useSave();
+  const f = (k) => ({ value: v[k], onChange: (e) => set({ ...v, [k]: e.target.value }) });
+  const course = settings.courses.find((c) => c.key === v.program);
+  const amount = Math.round(Number(v.amount)) || 0;
+  const part = Number(v.dealPrice) > amount;
+  const go = async () => {
+    const r = await save(() => api.post(`/leads/${lead._id}/payment`, { ...v, at: `${v.at}T12:00:00` }), 'Payment recorded');
+    if (r) { leadChanged(); onDone(r); }
+  };
+  return (
+    <Modal title="Record a payment" onClose={onClose} footer={(
+      <><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" icon="rupee" busy={busy} disabled={amount <= 0 || !v.program} onClick={go}>Record {amount > 0 ? rupees(amount) : 'payment'}</Btn></>
+    )}>
+      <div className="stack">
+        <p className="muted">For money taken outside the website checkout — a payment link you sent, UPI, a bank transfer. Payments made on menler.in arrive here by themselves, so do not add those again.</p>
+        <div className="form-grid">
+          <Field label="How much was received"><input type="number" min="1" inputMode="numeric" placeholder="14999" {...f('amount')} /></Field>
+          <Field label="When"><input type="date" max={istDay()} {...f('at')} /></Field>
+          <Field label="What for" wide>
+            <select {...f('program')}>
+              <option value="">Choose</option>
+              {settings.courses.map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}
+              <option value="workshop">Workshop or playbook</option>
+            </select>
+          </Field>
+          <Field label="How they paid"><select {...f('method')}>{METHODS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Field>
+          <Field label="Reference" hint="UTR or transaction id, if you have one"><input placeholder="e.g. 443712289011" {...f('reference')} /></Field>
+          <Field label="Full price agreed" wide hint="Only if they are paying in parts. Leave empty if this is the whole amount."><input type="number" min="0" inputMode="numeric" {...f('dealPrice')} /></Field>
+          <Field label="Note" wide><input placeholder="Anything worth remembering about this payment" {...f('note')} /></Field>
+        </div>
+        {course && <p className="good-note"><Icon name="star" size={16} />This will move the lead to Won and count as {/^[AEIOU]/i.test(course.label) ? 'an' : 'a'} {course.label} sale.</p>}
+        {part && <p className="muted"><Icon name="rupee" size={16} />{rupees(Number(v.dealPrice) - amount)} will show as still to come.</p>}
+      </div>
+    </Modal>
+  );
+}
+
 function MergeSheet({ lead, onClose, onDone }) {
   const [rows, setRows] = useState(null);
   const [find, setFind] = useState('');
@@ -324,16 +368,15 @@ export default function LeadPanel({ id, queue, onClose, onOpen }) {
           )}
           <span className="grow" />
           <IconBtn icon="edit" label="Edit details" onClick={() => setSheet('edit')} />
-          {canAssign && (
-            <Drop className="icon-btn" title="More" align="right" label={<Icon name="more" />}>
-              {(close) => (
-                <div className="drop-list">
-                  <button type="button" className="drop-item" onClick={() => { close(); setSheet('merge'); }}><Icon name="link" size={16} /><span className="grow">Join with another record</span></button>
-                  {me.role === 'admin' && <button type="button" className="drop-item bad" onClick={() => { close(); setSheet('delete'); }}><Icon name="trash" size={16} /><span className="grow">Delete lead</span></button>}
-                </div>
-              )}
-            </Drop>
-          )}
+          <Drop className="icon-btn" title="More" align="right" label={<Icon name="more" />}>
+            {(close) => (
+              <div className="drop-list">
+                <button type="button" className="drop-item" onClick={() => { close(); setSheet('payment'); }}><Icon name="rupee" size={16} /><span className="grow">Record a payment</span></button>
+                {canAssign && <button type="button" className="drop-item" onClick={() => { close(); setSheet('merge'); }}><Icon name="link" size={16} /><span className="grow">Join with another record</span></button>}
+                {me.role === 'admin' && <button type="button" className="drop-item bad" onClick={() => { close(); setSheet('delete'); }}><Icon name="trash" size={16} /><span className="grow">Delete lead</span></button>}
+              </div>
+            )}
+          </Drop>
           <IconBtn icon="x" label="Close" onClick={onClose} />
         </div>
 
@@ -416,7 +459,13 @@ export default function LeadPanel({ id, queue, onClose, onOpen }) {
               <div className="section-head"><h3>Payments</h3><strong>{rupees(lead.paidTotal)} received</strong></div>
               {deal && <p className="warn"><Icon name="rupee" size={16} />{rupees(deal.dealPrice - (deal.amount - deal.refunded))} still to come out of {rupees(deal.dealPrice)}.</p>}
               <ul className="plain">{lead.payments.map((p) => (
-                <li key={p.orderId}><span>{settings.courses.find((c) => c.key === p.course)?.label || nice(p.program)}<small>{fmtDate(p.at)}</small></span><b className={p.status === 'PAID' ? 'ok' : 'late'}>{rupees(p.amount)}<small>{p.status === 'PAID' ? (p.refunded ? `${rupees(p.refunded)} refunded` : 'Paid') : p.status === 'FAILED' ? 'Failed' : 'Not finished'}</small></b></li>
+                <li key={p.orderId}>
+                  <span>{settings.courses.find((c) => c.key === p.course)?.label || nice(p.program)}
+                    <small>{[fmtDate(p.at), p.manual && `by hand · ${METHODS.find(([k]) => k === p.method)?.[1] || p.method}`, p.reference].filter(Boolean).join(' · ')}</small>
+                  </span>
+                  {p.manual && me.role === 'admin' && <IconBtn icon="trash" size={15} label="Remove this payment" onClick={() => setSheet(`unpay:${p.orderId}`)} />}
+                  <b className={p.status === 'PAID' ? 'ok' : 'late'}>{rupees(p.amount)}<small>{p.status === 'PAID' ? (p.refunded ? `${rupees(p.refunded)} refunded` : 'Paid') : p.status === 'FAILED' ? 'Failed' : 'Not finished'}</small></b>
+                </li>
               ))}</ul>
             </section>
           )}
@@ -438,12 +487,19 @@ export default function LeadPanel({ id, queue, onClose, onOpen }) {
       {(sheet === 'whatsapp' || sheet === 'email') && <MessageSheet lead={lead} via={sheet} onClose={() => setSheet('')} onDone={done} />}
       {sheet === 'edit' && <EditSheet lead={lead} onClose={() => setSheet('')} onDone={done} />}
       {sheet === 'merge' && <MergeSheet lead={lead} onClose={() => setSheet('')} onDone={done} />}
+      {sheet === 'payment' && <PaymentSheet lead={lead} onClose={() => setSheet('')} onDone={done} />}
       {sheet === 'followup' && <FollowUpSheet lead={lead} task={task} onClose={() => setSheet('')} onDone={done} />}
       {sheet.startsWith('stage:') && <StageDialog lead={lead} stage={sheet.slice(6)} onClose={() => setSheet('')} onDone={done} />}
       {sheet === 'delete' && (
         <Confirm title={`Delete ${lead.name || 'this lead'}?`} yes="Delete lead" danger busy={busy} onClose={() => setSheet('')} onYes={async () => {
           if (await save(() => api.post('/leads/bulk', { ids: [id], action: 'delete' }), 'Lead deleted')) { leadChanged(); onClose(); }
         }}><p>It disappears from every list and report. An admin can bring it back from Settings.</p></Confirm>
+      )}
+      {sheet.startsWith('unpay:') && (
+        <Confirm title="Remove this payment?" yes="Remove payment" danger busy={busy} onClose={() => setSheet('')} onYes={async () => {
+          const r = await save(() => api.del(`/leads/${id}/payment/${sheet.slice(6)}`), 'Payment removed');
+          if (r) { leadChanged(); done(r); }
+        }}><p>Use this only if it was recorded by mistake. The money comes back out of the reports, and the removal is kept in the lead’s history.</p></Confirm>
       )}
     </div>
   );

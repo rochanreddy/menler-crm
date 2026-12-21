@@ -361,6 +361,64 @@ leads.post('/:id/stage', async (req, res) => {
   res.json(await detail(req, lead));
 });
 
+/* ── Money taken outside the website checkout ───────────────────────────── */
+
+// Written as they read inside a sentence: "Recorded ₹500 received for X by UPI".
+export const METHODS = { upi: 'UPI', card: 'card', bank: 'bank transfer', link: 'payment link', cash: 'cash', other: '' };
+
+leads.post('/:id/payment', async (req, res) => {
+  const b = req.body || {};
+  const settings = await getSettings();
+  const amount = Math.round(Number(b.amount));
+  if (!Number.isFinite(amount) || amount <= 0) throw fail(400, 'Enter how much was received.');
+  if (amount > 10_000_000) throw fail(400, 'That amount looks wrong. Check it and try again.');
+  const method = Object.hasOwn(METHODS, b.method) ? b.method : 'other';
+  const at = toDate(b.at) || new Date();
+  if (at > new Date(Date.now() + 86400_000)) throw fail(400, 'A payment cannot be in the future.');
+  // Either one of our courses, or anything else they paid for, written in.
+  const course = settings.courses.some((c) => c.key === b.program) ? b.program : '';
+  const program = course || str(b.program, 120);
+  if (!program) throw fail(400, 'Say what the payment is for.');
+
+  const { lead, result } = await edit(req, async (l) => {
+    l.payments.push({
+      orderId: `manual-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+      program, course, status: 'PAID', amount, refunded: 0,
+      dealPrice: Number(b.dealPrice) > 0 ? Math.round(Number(b.dealPrice)) : null,
+      at, owner: l.owner, manual: true, method, reference: str(b.reference, 80), by: req.user._id, note: str(b.note, 300),
+    });
+    setTotals(l);
+    const won = settings.autoWin && course && applyStage(l, 'won', settings, { at, user: req.user, dealValue: Number(b.dealPrice) > 0 ? Math.round(Number(b.dealPrice)) : amount });
+    if (won) await finishTasks(l, settings, req.user);
+    l.score = scoreOf(l, settings);
+    return { won };
+  });
+
+  const what = settings.courses.find((c) => c.key === course)?.label || program;
+  await log(lead, req.user, 'payment', `Recorded ₹${amount.toLocaleString('en-IN')} received for ${what}${METHODS[method] ? ` by ${METHODS[method]}` : ''}${b.reference ? `, ref ${str(b.reference, 80)}` : ''}`, { manual: true, amount, method });
+  if (result.won) await log(lead, req.user, 'stage', 'Moved to Won because a course payment was recorded', { to: 'won' });
+  // Money that nobody can check against a website order: the admins should see it go in.
+  const admins = await User.find({ role: 'admin', active: true, _id: { $ne: req.user._id } }).select('_id').lean();
+  await Promise.all(admins.map((a) => notify(a._id, 'payment', `${req.user.name} recorded ₹${amount.toLocaleString('en-IN')} from ${lead.name || lead.phone} by hand`, lead._id)));
+  await audit(req.user, 'Recorded a payment by hand', `${lead.name || lead.phone}: ₹${amount} for ${what}`);
+  res.json(await detail(req, lead));
+});
+
+leads.delete('/:id/payment/:orderId', requireRole('admin'), async (req, res) => {
+  const { lead, result } = await edit(req, async (l) => {
+    const row = l.payments.find((p) => p.orderId === req.params.orderId);
+    if (!row) throw fail(404, 'That payment is not on this lead.');
+    if (!row.manual) throw fail(400, 'This one came from the website, so it cannot be removed here.');
+    l.payments = l.payments.filter((p) => p.orderId !== req.params.orderId);
+    setTotals(l);
+    l.score = scoreOf(l, await getSettings());
+    return { amount: row.amount, program: row.program };
+  });
+  await log(lead, req.user, 'payment', `Removed a payment recorded by hand: ₹${result.amount.toLocaleString('en-IN')} for ${result.program}`, { manual: true, removed: true });
+  await audit(req.user, 'Removed a payment recorded by hand', `${lead.name || lead.phone}: ₹${result.amount}`);
+  res.json(await detail(req, lead));
+});
+
 export const OUTCOMES = {
   connected: 'Connected', no_answer: 'Did not answer', busy: 'Busy', switched_off: 'Switched off', call_back: 'Asked to call back', wrong_number: 'Wrong number',
 };
