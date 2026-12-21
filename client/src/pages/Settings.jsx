@@ -103,6 +103,46 @@ function Sharing() {
   );
 }
 
+/* ── Who sees what ──────────────────────────────────────────────────────── */
+
+const VISIBILITY = [
+  ['assigned', 'Only the leads assigned to them', 'The safest choice, and the one to keep unless you have a reason to open it up.'],
+  ['team', 'Everything their team is working on', 'They see their manager’s whole team. Useful when people cover for each other.'],
+  ['all', 'Every lead in the CRM', 'Anyone in sales can open any lead, including ones nobody has been given yet.'],
+];
+const MASKING = [
+  ['everyone', 'Everybody sees them', 'Phone numbers and emails are shown in full to the whole team.'],
+  ['manager', 'Managers and admins', 'A salesperson sees the full number only on their own leads. Others are shown as 9000•••••21.'],
+  ['admin', 'Admins only', 'Hidden from managers as well, except on leads assigned to them.'],
+];
+function Access() {
+  const [v, set, bar] = useDraft('leadVisibility', 'contactMasking');
+  const cards = (name, value, options, onPick) => (
+    <div className="choice-cards">
+      {options.map(([k, t, d]) => (
+        <label key={k} className={value === k ? 'on' : ''}><input type="radio" name={name} checked={value === k} onChange={() => onPick(k)} /><span><strong>{t}</strong><small>{d}</small></span></label>
+      ))}
+    </div>
+  );
+  return (
+    <>
+      <section className="card stack">
+        <h2>What a salesperson can open</h2>
+        <p className="muted">Managers always see their own team’s leads and the ones nobody has yet. Admins always see everything.</p>
+        {cards('visibility', v.leadVisibility, VISIBILITY, (k) => set({ leadVisibility: k }))}
+      </section>
+      <section className="card stack">
+        <h2>Who can see phone numbers and emails</h2>
+        <p className="muted">Whoever a lead is assigned to always sees it in full — they have to call them. This is about everybody else’s leads, and it applies to the lists, the lead itself and the export alike.</p>
+        {cards('masking', v.contactMasking, MASKING, (k) => set({ contactMasking: k }))}
+        {v.leadVisibility !== 'assigned' && v.contactMasking === 'everyone'
+          && <p className="warn"><Icon name="alert" size={16} />Every salesperson can now see and copy the whole contact list. Hiding details on other people’s leads keeps that in check.</p>}
+      </section>
+      {bar}
+    </>
+  );
+}
+
 function Messages() {
   const [v, set, bar] = useDraft('templates');
   return (
@@ -256,7 +296,7 @@ function Records() {
   );
 }
 
-const TABS = [['pipeline', 'Pipeline', Pipeline], ['sharing', 'Assigning leads', Sharing], ['messages', 'Messages', Messages], ['sources', 'Lead sources', Sources], ['import', 'Import', Import], ['records', 'History', Records]];
+const TABS = [['pipeline', 'Pipeline', Pipeline], ['sharing', 'Assigning leads', Sharing], ['access', 'Who sees what', Access], ['messages', 'Messages', Messages], ['sources', 'Lead sources', Sources], ['import', 'Import', Import], ['records', 'History', Records]];
 export default function Settings() {
   const { tab = 'pipeline' } = useParams();
   const Page = (TABS.find(([k]) => k === tab) || TABS[0])[2];

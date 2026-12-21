@@ -12,7 +12,7 @@ export function PersonRow({ lead, ids, line, late, owner }) {
         <span className="grow"><strong>{lead.name || lead.phone || lead.email}</strong><small className={late ? 'late' : ''}>{line}{owner && lead.owner ? ` · ${nameOf(lead.owner)}` : ''}</small></span>
         <span className="person-meta"><StagePill stage={lead.stage} /><Heat score={lead.score} /></span>
       </button>
-      {lead.phone && <a className="icon-btn call" href={telLink(lead.phone)} aria-label={`Call ${lead.name}`} title="Call" onClick={() => openLead(lead._id, ids)}><Icon name="phone" size={17} /></a>}
+      {lead.phone && !lead.contactHidden && <a className="icon-btn call" href={telLink(lead.phone)} aria-label={`Call ${lead.name}`} title="Call" onClick={() => openLead(lead._id, ids)}><Icon name="phone" size={17} /></a>}
     </li>
   );
 }

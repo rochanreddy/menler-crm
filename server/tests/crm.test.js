@@ -394,3 +394,113 @@ test('assigning a filtered group takes only as many as asked, and only free ones
   assert.equal((await send('riya', { value: [String(people.riya._id)], limit: 1 })).status, 403);
   assert.equal((await send('admin', { value: [String(people.riya._id)] })).data.changed, 2);
 });
+
+test('an opt-out keeps who recorded it and where it came from, and travels into the export', async () => {
+  const lead = await Lead.create({ name: 'consent one', channel: 'website', phone: '9000000011', phoneKey: '9000000011', owner: people.riya._id, tags: ['consent-test'] });
+  assert.equal(lead.optIn, true);
+  assert.equal(lead.consentSource, '');
+
+  const off = await call('riya', 'PATCH', `/leads/${lead._id}`, { optIn: false, consentNote: 'Asked on the call' });
+  assert.equal(off.status, 200);
+  assert.equal(off.data.lead.optIn, false);
+  assert.equal(off.data.lead.consentSource, 'sales');
+  assert.equal(String(off.data.lead.consentBy), String(people.riya._id));
+  assert.equal(off.data.lead.consentNote, 'Asked on the call');
+  assert.ok(off.data.lead.consentAt, 'the time it was recorded is kept');
+  assert.ok(off.data.activities.some((a) => a.text.includes('Asked not to be messaged')));
+
+  // A sign-up that says no, read from the website, is recorded against the website.
+  await raw('leads').insertOne(websiteLead({ name: 'consent two', phone: '9000000012', email: 'c2@example.com', communication_optin: false }));
+  await syncOnce();
+  const two = await Lead.findOne({ phoneKey: '9000000012' });
+  assert.equal(two.optIn, false);
+  assert.equal(two.consentSource, 'website');
+
+  const csv = (await call('admin', 'GET', `/leads/export?tag=consent-test`)).data;
+  assert.ok(csv.includes('Messages allowed'), 'the export says whether we may message them');
+  assert.ok(csv.split('\r\n')[1].includes(',No,'), 'and the opt-out is in the row, not only in the CRM');
+});
+
+test('hidden contact details stay hidden in every list, and cannot be written back', async () => {
+  const mine = await Lead.create({ name: 'masked mine', channel: 'website', phone: '9000000021', phoneKey: '9000000021', email: 'mine@example.com', emailKey: 'mine@example.com', owner: people.riya._id, tags: ['mask-test'] });
+  const theirs = await Lead.create({ name: 'masked theirs', channel: 'website', phone: '9000000022', phoneKey: '9000000022', email: 'theirs@example.com', emailKey: 'theirs@example.com', owner: people.sam._id, tags: ['mask-test'] });
+  await saveSettings({ contactMasking: 'manager', leadVisibility: 'all' });
+
+  const list = (await call('riya', 'GET', '/leads?tag=mask-test')).data.leads;
+  const seen = Object.fromEntries(list.map((l) => [l.name, l]));
+  assert.equal(seen['masked mine'].phone, '9000000021', 'her own lead is hers to call');
+  assert.equal(seen['masked mine'].email, 'mine@example.com');
+  assert.ok(!seen['masked theirs'].phone.includes('0000022'), `someone else's number is hidden, got ${seen['masked theirs'].phone}`);
+  assert.ok(seen['masked theirs'].email.startsWith('th•••'), `and so is the email, got ${seen['masked theirs'].email}`);
+  assert.equal(seen['masked theirs'].contactHidden, true);
+
+  const one = (await call('riya', 'GET', `/leads/${theirs._id}`)).data.lead;
+  assert.ok(!one.phone.includes('0000022'), 'opening the lead does not reveal it either');
+
+  // The screen shows dots, so a save must not write the dots over the real number.
+  const write = await call('riya', 'PATCH', `/leads/${theirs._id}`, { phone: one.phone });
+  assert.equal(write.status, 403);
+  assert.equal((await Lead.findById(theirs._id)).phone, '9000000022');
+
+  // A manager is at or above the line, so their team's leads are not hidden from them.
+  const boss = (await call('boss', 'GET', '/leads?tag=mask-test')).data.leads.find((l) => l.name === 'masked mine');
+  assert.equal(boss.phone, '9000000021');
+
+  await saveSettings({ contactMasking: 'everyone' });
+  const back = (await call('riya', 'GET', '/leads?tag=mask-test')).data.leads.find((l) => l.name === 'masked theirs');
+  assert.equal(back.phone, '9000000022', 'turning masking off shows them again');
+  assert.equal(mine.name, 'masked mine');
+});
+
+test('what a salesperson may open follows the workspace setting', async () => {
+  await Lead.create({ name: 'scope sam', channel: 'website', owner: people.sam._id, tags: ['scope-test'] });
+  await Lead.create({ name: 'scope riya', channel: 'website', owner: people.riya._id, tags: ['scope-test'] });
+  await Lead.create({ name: 'scope boss', channel: 'website', owner: people.boss._id, tags: ['scope-test'] });
+  await Lead.create({ name: 'scope nobody', channel: 'website', owner: null, tags: ['scope-test'] });
+  const names = async (who) => (await call(who, 'GET', '/leads?tag=scope-test&limit=200')).data.leads.map((l) => l.name).sort().join();
+
+  await saveSettings({ leadVisibility: 'assigned' });
+  assert.equal(await names('riya'), 'scope riya', 'by default she sees only her own');
+
+  // Riya reports to boss; Sam does not, so Sam stays out of her team.
+  await saveSettings({ leadVisibility: 'team' });
+  assert.equal(await names('riya'), 'scope boss,scope riya');
+
+  await saveSettings({ leadVisibility: 'all' });
+  assert.equal(await names('riya'), 'scope boss,scope nobody,scope riya,scope sam');
+
+  await saveSettings({ leadVisibility: 'assigned' });
+  assert.equal(await names('riya'), 'scope riya');
+  assert.equal(await names('admin'), 'scope boss,scope nobody,scope riya,scope sam', 'an admin is never limited');
+});
+
+test('paying closes the open callback, so nobody chases a customer who has already bought', async () => {
+  const lead = await Lead.create({ name: 'paid up', channel: 'website', phone: '9000000031', phoneKey: '9000000031', email: 'paidup@example.com', emailKey: 'paidup@example.com', owner: people.riya._id, stage: 'l3' });
+  const due = new Date(Date.now() + 86400_000);
+  await Task.create({ lead: lead._id, owner: people.riya._id, kind: 'call', dueAt: due, note: 'Call about fees' });
+  await Lead.updateOne({ _id: lead._id }, { $set: { nextFollowUpAt: due } });
+
+  await raw('orders').insertOne(order({ order_id: 'ORD-PAID-UP', program: 'kickstarter', amount: 14999, customer_phone: '9000000031', customer_email: 'paidup@example.com' }));
+  await syncOnce();
+
+  const after = await Lead.findById(lead._id);
+  assert.equal(after.stage, 'won', 'the payment moves them to Won');
+  assert.equal(after.nextFollowUpAt, null, 'and the lead no longer shows a next follow-up');
+  assert.equal(await Task.countDocuments({ lead: lead._id, doneAt: null }), 0, 'the open callback is closed');
+});
+
+test('joining two records keeps the stricter answer about messaging', async () => {
+  const keep = await Lead.create({ name: 'join keeps', channel: 'website', phone: '9000000041', phoneKey: '9000000041', optIn: true });
+  const gone = await Lead.create({
+    name: 'join gone', channel: 'website', email: 'joingone@example.com', emailKey: 'joingone@example.com',
+    optIn: false, consentAt: new Date('2026-12-01'), consentSource: 'website', consentNote: 'Unticked the box',
+  });
+  const r = await call('admin', 'POST', `/leads/${keep._id}/merge`, { other: gone._id });
+  assert.equal(r.status, 200, JSON.stringify(r.data).slice(0, 150));
+
+  const after = await Lead.findById(keep._id);
+  assert.equal(after.optIn, false, 'the one that said no wins');
+  assert.equal(after.consentSource, 'website', 'and we still know where that came from');
+  assert.equal(after.consentNote, 'Unticked the box', 'and why');
+  assert.equal(after.consentAt.toISOString().slice(0, 10), '2026-12-01', 'and when they said it');
+});

@@ -1,8 +1,8 @@
 import { Router } from 'express';
 import { Activity, Lead, Task, User, audit, notify } from '../lib/models.js';
-import { leadScope, requireRole, requireUser, teamIds } from '../lib/auth.js';
+import { canSeeContact, leadScope, maskContact, requireRole, requireUser, teamIds } from '../lib/auth.js';
 import { ORIGINS, cityKey, leadFilter } from '../lib/filters.js';
-import { applyStage, assignLeads, findDuplicate, finishTasks, log, markContacted, refreshFollowUp, scoreOf, scoreParts, setContact, setTotals } from '../lib/leads.js';
+import { applyStage, assignLeads, findDuplicate, finishTasks, log, markContacted, refreshFollowUp, scoreOf, scoreParts, setConsent, setContact, setTotals } from '../lib/leads.js';
 import { Batch } from '../lib/intake.js';
 import { getSettings, stageOf } from '../lib/settings.js';
 import { emailKey, fail, isId, istDay, list, phoneKey, str, toDate } from '../lib/util.js';
@@ -14,13 +14,20 @@ const BULK_MAX = 5000;
 const CARD = 'name phone email stage stageChangedAt owner score tags campaigns source utm_source city program createdAt nextFollowUpAt lastContactedAt lastRegisteredAt lastOutcome callCount paidCourse paidTotal paymentFailedAt lostReason dealValue firstContactedAt optIn';
 const SORTS = ['createdAt', 'name', 'score', 'nextFollowUpAt', 'lastContactedAt', 'lastRegisteredAt', 'stageChangedAt', 'callCount', 'paidTotal', 'stage'];
 
-const where = async (req, q) => ({ $and: [await leadScope(req.user), leadFilter(q, await getSettings())] });
+const where = async (req, q) => {
+  const settings = await getSettings();
+  return { $and: [await leadScope(req.user, settings), leadFilter(q, settings)] };
+};
 
 async function ownLead(req) {
-  const lead = isId(req.params.id) && await Lead.findOne({ $and: [{ _id: req.params.id }, await leadScope(req.user)] });
+  const settings = await getSettings();
+  const lead = isId(req.params.id) && await Lead.findOne({ $and: [{ _id: req.params.id }, await leadScope(req.user, settings)] });
   if (!lead) throw fail(404, 'This lead is not on your list. It may have been moved to someone else.');
   return lead;
 }
+
+/** Hides phone and email the signed-in person is not allowed to see. */
+const hide = async (req, rows) => maskContact(rows, req.user, await getSettings());
 
 /**
  * Loads, changes and saves a lead. If the website sync saved it in between, the
@@ -62,7 +69,7 @@ leads.get('/', async (req, res) => {
     Lead.find(match).select(CARD).sort({ [field]: req.query.dir === 'asc' ? 1 : -1, _id: -1 }).skip((page - 1) * limit).limit(limit).lean(),
     Lead.countDocuments(match),
   ]);
-  res.json({ leads: rows, total, page, limit });
+  res.json({ leads: await hide(req, rows), total, page, limit });
 });
 
 leads.get('/board', async (req, res) => {
@@ -76,7 +83,7 @@ leads.get('/board', async (req, res) => {
     key: s.key,
     count: counts.get(s.key)?.n || 0,
     value: counts.get(s.key)?.value || 0,
-    leads: counts.has(s.key) ? await Lead.find({ $and: [match, { stage: s.key }] }).select(CARD).sort({ stageChangedAt: -1 }).limit(per).lean() : [],
+    leads: counts.has(s.key) ? await hide(req, await Lead.find({ $and: [match, { stage: s.key }] }).select(CARD).sort({ stageChangedAt: -1 }).limit(per).lean()) : [],
   })));
   res.json({ columns, total: columns.reduce((n, c) => n + c.count, 0) });
 });
@@ -139,8 +146,10 @@ leads.get('/export', requireRole('admin'), async (req, res) => {
     ['Source', (l) => l.source], ['UTM Source', (l) => l.utm_source], ['Campaigns', (l) => l.campaigns.join('; ')], ['Tags', (l) => l.tags.join('; ')],
     ['Course', (l) => l.program], ['Created', (l) => day(l.createdAt)], ['Last contacted', (l) => day(l.lastContactedAt)], ['Calls', (l) => l.callCount],
     ['Next follow-up', (l) => day(l.nextFollowUpAt)], ['Paid for courses', (l) => l.paidCourse], ['Paid in total', (l) => l.paidTotal], ['Lost reason', (l) => l.lostReason],
+    // An opt-out has to travel with the row, or the next tool to read this file will message them.
+    ['Messages allowed', (l) => (l.optIn ? 'Yes' : 'No')], ['Consent recorded', (l) => day(l.consentAt)], ['Consent from', (l) => l.consentSource],
   ];
-  const rows = await Lead.find(match).sort({ createdAt: -1 }).limit(50_000).lean();
+  const rows = await hide(req, await Lead.find(match).sort({ createdAt: -1 }).limit(50_000).lean());
   await audit(req.user, 'Exported leads', `${rows.length} leads`);
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="menler-leads-${istDay()}.csv"`);
@@ -235,7 +244,7 @@ async function detail(req, lead) {
     Task.find({ lead: lead._id, doneAt: null }).sort({ dueAt: 1 }).lean(),
   ]);
   const out = lead.toObject ? lead.toObject() : lead;
-  return { lead: { ...out, scoreParts: scoreParts(out, settings) }, activities, tasks };
+  return { lead: maskContact({ ...out, scoreParts: scoreParts(out, settings) }, req.user, settings), activities, tasks };
 }
 
 leads.get('/:id', async (req, res) => res.json(await detail(req, await ownLead(req))));
@@ -274,11 +283,15 @@ const EDITABLE = { name: 'Name', phone: 'Phone', email: 'Email', city: 'City', b
 leads.patch('/:id', async (req, res) => {
   const b = req.body || {};
   const settings = await getSettings();
-  if (b.email && !emailKey(b.email)) throw fail(400, 'That email is not valid.');
-  if (b.phone && !phoneKey(b.phone)) throw fail(400, 'That phone number is not valid.');
   if (b.program && !settings.courses.some((c) => c.key === b.program)) throw fail(400, 'Choose a course from the list.');
   const { lead, result: changes } = await edit(req, async (l) => {
     if (b.phone !== undefined || b.email !== undefined) {
+      // Their screen shows these hidden, so a save would write the dots back over the real thing.
+      if (!canSeeContact(req.user, settings) && String(l.owner || '') !== String(req.user._id)) {
+        throw fail(403, 'You cannot change the phone or email of a lead that is not yours.');
+      }
+      if (b.email && !emailKey(b.email)) throw fail(400, 'That email is not valid.');
+      if (b.phone && !phoneKey(b.phone)) throw fail(400, 'That phone number is not valid.');
       const phone = b.phone ?? l.phone;
       const email = b.email ?? l.email;
       if (!phoneKey(phone) && !emailKey(email)) throw fail(400, 'Keep at least a phone or an email.');
@@ -294,7 +307,10 @@ leads.patch('/:id', async (req, res) => {
       else l[f] = str(b[f], 200);
     }
     if (b.tags !== undefined) l.tags = [...new Set(list(b.tags).map((t) => t.toLowerCase().slice(0, 40)))];
-    if (typeof b.optIn === 'boolean' && b.optIn !== l.optIn) { l.optIn = b.optIn; diff.push(b.optIn ? 'Messages allowed' : 'Asked not to be messaged'); }
+    if (typeof b.optIn === 'boolean' && b.optIn !== l.optIn) {
+      setConsent(l, b.optIn, { source: req.user.role === 'sales' ? 'sales' : 'admin', by: req.user, note: str(b.consentNote, 200) });
+      diff.push(b.optIn ? 'Messages allowed' : 'Asked not to be messaged');
+    }
     l.score = scoreOf(l, settings);
     return diff;
   });
@@ -423,6 +439,12 @@ leads.post('/:id/merge', requireRole('admin', 'manager'), async (req, res) => {
     l.campaigns = [...new Set([...l.campaigns, ...other.campaigns])];
     l.tags = [...new Set([...l.tags, ...other.tags])];
     l.callCount += other.callCount;
+    // If either record said no, the joined one says no, and keeps the reason it was given.
+    if (!other.optIn && l.optIn) {
+      setConsent(l, false, { source: other.consentSource || 'merge', note: other.consentNote });
+      if (other.consentAt) l.consentAt = other.consentAt;
+      l.consentBy = other.consentBy;
+    }
     const pick = (f, fn) => { const v = [l[f], other[f]].filter(Boolean).map(Number); l[f] = v.length ? new Date(fn(...v)) : null; };
     pick('firstContactedAt', Math.min);
     pick('lastContactedAt', Math.max);

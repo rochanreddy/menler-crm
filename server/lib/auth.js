@@ -54,11 +54,54 @@ export async function teamIds(user) {
 }
 
 /**
- * The limit placed on EVERY lead query. Sales: their own. Managers: their
- * team's, plus the unassigned ones they can hand out. Admins: all.
+ * The limit placed on EVERY lead query. Managers: their team's, plus the
+ * unassigned ones they can hand out. Admins: all. Sales: as the workspace is
+ * set — their own (the default), their team's, or every lead.
  */
-export async function leadScope(user) {
+export async function leadScope(user, settings = null) {
+  if (user.role === 'sales' && settings?.leadVisibility === 'all') return { deletedAt: null };
+  if (user.role === 'sales' && settings?.leadVisibility === 'team') {
+    const mates = user.manager
+      ? await User.find({ $or: [{ manager: user.manager }, { _id: user.manager }] }).select('_id').lean()
+      : [];
+    return { deletedAt: null, owner: { $in: [user._id, ...mates.map((u) => u._id)] } };
+  }
   const ids = await teamIds(user);
   if (!ids) return { deletedAt: null };
   return { deletedAt: null, owner: { $in: user.role === 'manager' ? [...ids, null] : ids } };
+}
+
+/* ── Field masking ──────────────────────────────────────────────────────── */
+
+const RANK = { sales: 0, manager: 1, admin: 2 };
+
+const maskPhone = (p) => {
+  const s = String(p || '');
+  const digits = s.replace(/\D/g, '');
+  return digits.length < 6 ? s : `${s.slice(0, s.length - digits.length + 4)}•••••${s.slice(-2)}`;
+};
+
+const maskEmail = (e) => {
+  const s = String(e || '');
+  const at = s.indexOf('@');
+  return at < 1 ? s : `${s.slice(0, Math.min(2, at))}•••${s.slice(at)}`;
+};
+
+/**
+ * Whether this person sees full phone and email on leads that are not theirs.
+ * Whoever the lead is assigned to always sees it in full: they have to call
+ * them. The setting decides for everybody else.
+ */
+export function canSeeContact(user, settings) {
+  const need = RANK[settings?.contactMasking] ?? -1;
+  return RANK[user.role] >= need;
+}
+
+/** Hides phone and email on leads this person does not own. Lean objects only. */
+export function maskContact(rows, user, settings) {
+  if (canSeeContact(user, settings)) return rows;
+  const one = (l) => (l && String(l.owner || '') !== String(user._id)
+    ? { ...l, phone: maskPhone(l.phone), email: maskEmail(l.email), contactHidden: true }
+    : l);
+  return Array.isArray(rows) ? rows.map(one) : one(rows);
 }

@@ -62,6 +62,17 @@ export async function finishTasks(lead, settings, user) {
   lead.nextFollowUpAt = null;
 }
 
+/**
+ * Closes the open follow-ups on leads that have just finished. Used where the
+ * lead is saved by a batch rather than by hand, so nobody is left with a
+ * callback for a customer who has already paid.
+ */
+export async function closeFollowUps(leadIds) {
+  if (!leadIds.length) return;
+  await Task.updateMany({ lead: { $in: leadIds }, doneAt: null }, { $set: { doneAt: new Date() } });
+  await Lead.updateMany({ _id: { $in: leadIds } }, { $set: { nextFollowUpAt: null } });
+}
+
 export async function refreshFollowUp(leadId) {
   const next = await Task.findOne({ lead: leadId, doneAt: null }).sort({ dueAt: 1 }).select('dueAt').lean();
   await Lead.updateOne({ _id: leadId }, { $set: { nextFollowUpAt: next?.dueAt || null } });
@@ -76,6 +87,21 @@ export function markContacted(lead, at = new Date()) {
 export function setContact(lead, { phone, email }) {
   if (phone !== undefined) { lead.phone = phone; lead.phoneKey = phoneKey(phone); }
   if (email !== undefined) { lead.email = email; lead.emailKey = emailKey(email); }
+}
+
+/**
+ * Records whether we may message someone, and where that answer came from.
+ * An opt-out has to survive a move, a merge and an export, so the reason is
+ * kept beside the flag rather than only in the timeline. Does not save.
+ */
+export function setConsent(lead, optIn, { source, by = null, note = '' } = {}) {
+  if (lead.optIn === optIn && lead.consentSource) return false;
+  lead.optIn = optIn;
+  lead.consentAt = new Date();
+  lead.consentBy = by?._id || null;
+  lead.consentSource = source;
+  lead.consentNote = note;
+  return true;
 }
 
 /** The lead already holding this phone or email, if any. */

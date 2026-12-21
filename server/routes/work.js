@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import mongoose from 'mongoose';
 import { Activity, Lead, Notification, Target, Task, User } from '../lib/models.js';
-import { leadScope, requireUser, teamIds } from '../lib/auth.js';
+import { leadScope, maskContact, requireUser, teamIds } from '../lib/auth.js';
 import { log, refreshFollowUp } from '../lib/leads.js';
 import { getSettings, stagesOfKind } from '../lib/settings.js';
 import { DAY, dayEnd, dayStart, fail, isDay, isId, istDay, str, toDate, todayEnd, todayStart } from '../lib/util.js';
@@ -16,10 +16,11 @@ const taskScope = async (user) => {
   return ids ? { owner: { $in: ids } } : {};
 };
 // A follow-up on a deleted lead has nothing to open, so it is left out.
-async function withLeads(rows) {
+async function withLeads(rows, user) {
   const found = await Lead.find({ _id: { $in: rows.map((t) => t.lead) }, deletedAt: null })
     .select('name phone email stage score owner lastOutcome callCount program campaigns optIn').lean();
-  const byId = new Map(found.map((l) => [String(l._id), l]));
+  const shown = maskContact(found, user, await getSettings());
+  const byId = new Map(shown.map((l) => [String(l._id), l]));
   return rows.map((t) => ({ ...t, lead: byId.get(String(t.lead)) })).filter((t) => t.lead);
 }
 
@@ -32,7 +33,7 @@ tasks.get('/', async (req, res) => {
   if (Object.keys(range).length) and.push({ dueAt: range });
   if (req.query.status !== 'all') and.push({ doneAt: req.query.status === 'done' ? { $ne: null } : null });
   const rows = await Task.find({ $and: and }).sort({ dueAt: 1 }).limit(1000).lean();
-  res.json({ tasks: await withLeads(rows) });
+  res.json({ tasks: await withLeads(rows, req.user) });
 });
 
 tasks.patch('/:id', async (req, res) => {
@@ -82,8 +83,8 @@ today.use(requireUser);
 today.get('/', async (req, res) => {
   const me = req.user._id;
   const lead = req.user.role !== 'sales';
-  const scope = await leadScope(req.user);
   const settings = await getSettings();
+  const scope = await leadScope(req.user, settings);
   const open = stagesOfKind(settings, 'open');
   const mine = lead ? scope : { ...scope, owner: me };
   const dayFrom = todayStart();
@@ -93,8 +94,8 @@ today.get('/', async (req, res) => {
   const fields = 'name phone email stage score owner campaigns program source createdAt lastRegisteredAt assignedAt paymentFailedAt optIn callCount lastOutcome';
 
   const [overdue, due, untouched, untouchedCount, returned, failed, unassigned, acts, target] = await Promise.all([
-    Task.find({ owner: people, doneAt: null, dueAt: { $lt: dayFrom } }).sort({ dueAt: 1 }).limit(100).lean().then(withLeads),
-    Task.find({ owner: people, doneAt: null, dueAt: { $gte: dayFrom, $lt: todayEnd() } }).sort({ dueAt: 1 }).limit(100).lean().then(withLeads),
+    Task.find({ owner: people, doneAt: null, dueAt: { $lt: dayFrom } }).sort({ dueAt: 1 }).limit(100).lean().then((r) => withLeads(r, req.user)),
+    Task.find({ owner: people, doneAt: null, dueAt: { $gte: dayFrom, $lt: todayEnd() } }).sort({ dueAt: 1 }).limit(100).lean().then((r) => withLeads(r, req.user)),
     Lead.find({ ...mine, owner: people, firstContactedAt: null, stage: { $in: open } }).select(fields).sort({ score: -1, createdAt: -1 }).limit(25).lean(),
     Lead.countDocuments({ ...mine, owner: people, firstContactedAt: null, stage: { $in: open } }),
     // Came back on their own after being spoken to: the warmest people on the list.
@@ -112,8 +113,9 @@ today.get('/', async (req, res) => {
       : Target.findOne({ user: me, month }).lean(),
   ]);
   const count = (f) => acts.filter(f).reduce((n, a) => n + a.n, 0);
+  const show = (rows) => maskContact(rows, req.user, settings);
   res.json({
-    overdue, due, untouched, untouchedCount, returned, failed, unassigned,
+    overdue, due, untouchedCount, unassigned, untouched: show(untouched), returned: show(returned), failed: show(failed),
     stats: {
       calls: count((a) => a._id.type === 'call'),
       connected: count((a) => a._id.outcome === 'connected'),

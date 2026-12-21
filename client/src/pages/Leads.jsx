@@ -370,7 +370,7 @@ function List({ filters, params, set, active }) {
               <tr key={l._id} className={on(l._id) ? 'on' : ''} onClick={(e) => { if (!e.target.closest('a,button,input')) openLead(l._id, ids); }}>
                 {many && <td className="tick-cell"><input type="checkbox" aria-label={`Select ${l.name}`} checked={on(l._id)} onChange={() => toggle(l._id)} /></td>}
                 <td className="c-name"><div className="who"><Avatar name={l.name} size={34} /><span><button type="button" className="name" onClick={() => openLead(l._id, ids)}>{l.name || 'No name'}</button><small>{l.email}</small></span></div></td>
-                <td className="c-phone">{l.phone ? <a href={telLink(l.phone)} onClick={() => openLead(l._id, ids)}>{l.phone}</a> : '–'}</td>
+                <td className="c-phone">{!l.phone ? '–' : l.contactHidden ? <span className="muted">{l.phone}</span> : <a href={telLink(l.phone)} onClick={() => openLead(l._id, ids)}>{l.phone}</a>}</td>
                 <td className="c-stage"><StagePill stage={l.stage} /></td>
                 {many && <td className="c-owner">{l.owner ? nameOf(l.owner) : <span className="late">Not assigned</span>}</td>}
                 <td className="c-score"><Heat score={l.score} /></td>

@@ -159,22 +159,30 @@ function MessageSheet({ lead, via, onClose, onDone }) {
 
 function EditSheet({ lead, onClose, onDone }) {
   const { settings } = useApp();
-  const [v, set] = useState({ name: lead.name, phone: lead.phone, email: lead.email, city: lead.city, background: lead.background, college: lead.college, program: lead.program, optIn: lead.optIn });
+  const hidden = !!lead.contactHidden;
+  const [v, set] = useState({ name: lead.name, phone: lead.phone, email: lead.email, city: lead.city, background: lead.background, college: lead.college, program: lead.program, optIn: lead.optIn, consentNote: '' });
   const [busy, save] = useSave();
   const f = (k) => ({ value: v[k] || '', onChange: (e) => set({ ...v, [k]: e.target.value }) });
+  // What the screen shows is hidden, so those two are left out of the save entirely.
+  const submit = async () => {
+    const { phone, email, ...rest } = v;
+    const r = await save(() => api.patch(`/leads/${lead._id}`, hidden ? rest : v), 'Details saved');
+    if (r) { leadChanged(); onDone(r); }
+  };
   return (
     <Modal title="Edit details" onClose={onClose} footer={(
-      <><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" busy={busy} onClick={async () => { const r = await save(() => api.patch(`/leads/${lead._id}`, v), 'Details saved'); if (r) { leadChanged(); onDone(r); } }}>Save details</Btn></>
+      <><Btn onClick={onClose}>Cancel</Btn><Btn kind="primary" busy={busy} onClick={submit}>Save details</Btn></>
     )}>
       <div className="form-grid">
         <Field label="Name"><input {...f('name')} /></Field>
         <Field label="Course of interest"><select {...f('program')}><option value="">Not known yet</option>{settings.courses.map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}</select></Field>
-        <Field label="Phone"><input type="tel" {...f('phone')} /></Field>
-        <Field label="Email"><input type="email" {...f('email')} /></Field>
+        <Field label="Phone" hint={hidden ? 'Hidden on leads that are not yours' : ''}><input type="tel" disabled={hidden} {...f('phone')} /></Field>
+        <Field label="Email" hint={hidden ? 'Hidden on leads that are not yours' : ''}><input type="email" disabled={hidden} {...f('email')} /></Field>
         <Field label="City"><input {...f('city')} /></Field>
         <Field label="Background"><input {...f('background')} /></Field>
         <Field label="College" wide><input {...f('college')} /></Field>
         <label className="check wide"><input type="checkbox" checked={v.optIn} onChange={(e) => set({ ...v, optIn: e.target.checked })} />Happy to receive messages</label>
+        {!v.optIn && lead.optIn && <Field label="Why, in a few words" wide hint="Kept with the lead, so whoever picks it up later knows."><input {...f('consentNote')} placeholder="Said on the call they do not want messages" /></Field>}
       </div>
     </Modal>
   );
@@ -340,12 +348,15 @@ export default function LeadPanel({ id, queue, onClose, onOpen }) {
           </div>
 
           <div className="lead-actions">
-            <a className={`btn primary${lead.phone ? '' : ' off'}`} href={telLink(lead.phone)} onClick={() => setSheet('call')}><Icon name="phone" size={16} /><span>Call</span></a>
-            <Btn icon="whatsapp" disabled={!waNumber(lead.phone)} onClick={() => setSheet('whatsapp')}>WhatsApp</Btn>
-            <Btn icon="mail" disabled={!lead.email} onClick={() => setSheet('email')}>Email</Btn>
+            {lead.contactHidden ? <Btn icon="phone" disabled>Call</Btn>
+              : <a className={`btn primary${lead.phone ? '' : ' off'}`} href={telLink(lead.phone)} onClick={() => setSheet('call')}><Icon name="phone" size={16} /><span>Call</span></a>}
+            <Btn icon="whatsapp" disabled={lead.contactHidden || !waNumber(lead.phone)} onClick={() => setSheet('whatsapp')}>WhatsApp</Btn>
+            <Btn icon="mail" disabled={lead.contactHidden || !lead.email} onClick={() => setSheet('email')}>Email</Btn>
             <Btn icon="check" onClick={() => setSheet('call')}>Log a call</Btn>
           </div>
 
+          {lead.contactHidden && <p className="muted"><Icon name="alert" size={16} />The phone and email are hidden because this lead is not assigned to you.</p>}
+          {!lead.optIn && <p className="warn"><Icon name="alert" size={16} />Asked not to be messaged{lead.consentNote ? `: ${lead.consentNote}` : ''}{lead.consentAt ? ` · recorded ${ago(lead.consentAt)}` : ''}{lead.consentSource ? ` from ${lead.consentSource === 'website' ? 'the website' : lead.consentSource}` : ''}.</p>}
           {lead.paymentFailedAt && !lead.wonAt && <p className="warn"><Icon name="rupee" size={16} />A payment was started but not finished, {ago(lead.paymentFailedAt)}.</p>}
           {lead.lastContactedAt && lead.lastRegisteredAt > lead.lastContactedAt && <p className="good-note"><Icon name="star" size={16} />Signed up again {ago(lead.lastRegisteredAt)}, after the last contact.</p>}
 

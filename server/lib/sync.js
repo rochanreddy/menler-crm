@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { Config, Lead } from './models.js';
 import { addPayment, addRegistration, announce, intake } from './intake.js';
+import { closeFollowUps } from './leads.js';
 import { DAY, emailKey, phoneKey, str } from './util.js';
 
 const PAGE = 500;
@@ -108,7 +109,10 @@ async function run(state) {
     const old = Date.now() - ABANDONED;
     const records = docs.filter((o) => o.status !== 'CREATED' || o.createdAt < old).map(fromWebsiteOrder).filter(usable);
     if (!records.length) return;
-    const done = (await intake(records, (batch, rec) => addPayment(batch, rec, { live }))).filter((r) => r.events.length);
+    const all = await intake(records, (batch, rec) => addPayment(batch, rec, { live }));
+    // Paying ends the chase: whoever owns the lead should not still be told to call them.
+    await closeFollowUps(all.filter((r) => r.won).map((r) => r.lead._id));
+    const done = all.filter((r) => r.events.length);
     payments += done.length;
     news.payments.push(...done);
   };

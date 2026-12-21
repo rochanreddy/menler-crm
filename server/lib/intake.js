@@ -1,5 +1,5 @@
 import { Activity, Lead, User, notify } from './models.js';
-import { applyStage, assignLeads, nextOwner, scoreOf, setContact, setTotals } from './leads.js';
+import { applyStage, assignLeads, nextOwner, scoreOf, setConsent, setContact, setTotals } from './leads.js';
 import { courseOf, getSettings } from './settings.js';
 import { emailKey, phoneKey, str } from './util.js';
 
@@ -152,7 +152,7 @@ export function addRegistration(batch, rec, { channel }) {
   lead.registrations.push(row);
   batch.byRef.set(rec.ref, lead);
   if (rec.reportUrl) lead.reportUrl = rec.reportUrl;
-  if (rec.optIn === false) lead.optIn = false;
+  if (rec.optIn === false) setConsent(lead, false, { source: channel, note: rec.label || rec.source || '' });
   if (!lead.lastRegisteredAt || rec.at > lead.lastRegisteredAt) lead.lastRegisteredAt = rec.at;
   batch.note(lead, 'registration', rec.label || rec.campaign || rec.source || 'Signed up', rec.at, { source: rec.source, campaign: rec.campaign });
   return { lead, isNew, isNewRegistration: true };
@@ -196,12 +196,14 @@ export function addPayment(batch, order, { live }) {
     events.push('refund');
   }
   const newlyPaid = order.status === 'PAID' && before?.status !== 'PAID';
+  let won = false;
   if (settings.autoWin && course && newlyPaid && order.refunded < order.amount) {
     if (applyStage(lead, 'won', settings, { at: order.at, dealValue: order.dealPrice || order.amount })) {
       batch.note(lead, 'stage', 'Moved to Won because a course payment came in', order.at, { to: 'won' });
+      won = true;
     }
   }
-  return { lead, course, events };
+  return { lead, course, events, won };
 }
 
 /** Auto-sharing and the bell, for records that arrived just now (never for history). */

@@ -77,6 +77,11 @@ const leadSchema = new Schema({
   campaigns: { type: [String], default: [] },
   tags: { type: [String], default: [] },
   optIn: { type: Boolean, default: true },
+  // Where the current optIn came from, so a move or an audit can explain it.
+  consentAt: { type: Date, default: null },
+  consentBy: ref('User'), // null = the website, an import or another system
+  consentSource: { type: String, default: '' }, // website | import | inbound | sales | admin
+  consentNote: { type: String, default: '' },
   reportUrl: { type: String, default: '' },
 
   score: { type: Number, default: 0 },

@@ -67,6 +67,8 @@ settings.put('/', requireRole('admin'), async (req, res) => {
     if (!patch.courses.length) throw fail(400, 'Keep at least one course.');
   }
   if (typeof b.autoWin === 'boolean') patch.autoWin = b.autoWin;
+  if (['assigned', 'team', 'all'].includes(b.leadVisibility)) patch.leadVisibility = b.leadVisibility;
+  if (['everyone', 'manager', 'admin'].includes(b.contactMasking)) patch.contactMasking = b.contactMasking;
   if (b.assignment) {
     const rules = (Array.isArray(b.assignment.rules) ? b.assignment.rules : []).slice(0, 50).map((r) => ({
       field: ['source', 'campaign', 'utm_source', 'program'].includes(r?.field) ? r.field : 'campaign',

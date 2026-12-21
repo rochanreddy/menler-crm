@@ -38,6 +38,12 @@ export const DEFAULTS = {
   assignment: { mode: 'manual', rules: [] },
   autoWin: true, // a course payment moves the lead to Won by itself
   inboundKey: '', // secret in the address other tools post leads to
+  // What a salesperson's list holds: assigned = their own, team = their
+  // manager's whole team, all = every lead. Managers and admins are unaffected.
+  leadVisibility: 'assigned',
+  // The lowest role that sees full phone and email on leads it does not own.
+  // everyone = nobody is hidden. The lead's own owner always sees them.
+  contactMasking: 'everyone',
 };
 
 let cache = null;
