@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { OUTCOMES, ago, api, at, daysSince, fillTemplate, fmtDate, fmtTime, fmtWhen, fromInput, istDay, leadChanged, nice, outcomeLabel, rupees, suggestAfterCall, telLink, toInput, waNumber } from './lib.js';
 import { Avatar, Btn, Confirm, Drop, Field, Heat, Icon, IconBtn, Loading, Modal, Problem, StagePill, useApp, useSave } from './ui.jsx';
 
@@ -160,7 +161,9 @@ function MessageSheet({ lead, via, onClose, onDone }) {
 function EditSheet({ lead, onClose, onDone }) {
   const { settings } = useApp();
   const hidden = !!lead.contactHidden;
-  const [v, set] = useState({ name: lead.name, phone: lead.phone, email: lead.email, city: lead.city, background: lead.background, college: lead.college, program: lead.program, optIn: lead.optIn, consentNote: '' });
+  const [v, set] = useState({ name: lead.name, phone: lead.phone, email: lead.email, city: lead.city, background: lead.background, college: lead.college, program: lead.program, optIn: lead.optIn, consentNote: '', custom: { ...(lead.custom || {}) } });
+  const own = settings.fields || [];
+  const mine = (f) => ({ value: v.custom[f.key] ?? '', onChange: (e) => set({ ...v, custom: { ...v.custom, [f.key]: e.target.value } }) });
   const [busy, save] = useSave();
   const f = (k) => ({ value: v[k] || '', onChange: (e) => set({ ...v, [k]: e.target.value }) });
   // What the screen shows is hidden, so those two are left out of the save entirely.
@@ -181,6 +184,7 @@ function EditSheet({ lead, onClose, onDone }) {
         <Field label="City"><input {...f('city')} /></Field>
         <Field label="Background"><input {...f('background')} /></Field>
         <Field label="College" wide><input {...f('college')} /></Field>
+        {own.map((f) => <Field key={f.key} label={f.label}>{f.type === 'choice' ? <select {...mine(f)}><option value="">Not known yet</option>{[...new Set([...f.options, v.custom[f.key]])].filter(Boolean).map((o) => <option key={o}>{o}</option>)}</select> : <input type={f.type} maxLength={500} {...mine(f)} />}</Field>)}
         <label className="check wide"><input type="checkbox" checked={v.optIn} onChange={(e) => set({ ...v, optIn: e.target.checked })} />Happy to receive messages</label>
         {!v.optIn && lead.optIn && <Field label="Why, in a few words" wide hint="Kept with the lead, so whoever picks it up later knows."><input {...f('consentNote')} placeholder="Said on the call they do not want messages" /></Field>}
       </div>
@@ -262,8 +266,8 @@ function MergeSheet({ lead, onClose, onDone }) {
 
 /* ── History ────────────────────────────────────────────────────────────── */
 
-const ICONS = { call: 'phone', note: 'note', message: 'whatsapp', stage: 'flag', assign: 'user', registration: 'star', payment: 'rupee', followup: 'clock', edit: 'edit', created: 'plus', merge: 'link' };
-const GROUPS = { all: null, talk: ['call', 'note', 'message'], website: ['registration', 'payment'] };
+const ICONS = { call: 'phone', note: 'note', message: 'whatsapp', stage: 'flag', assign: 'user', registration: 'star', payment: 'rupee', followup: 'clock', edit: 'edit', created: 'plus', merge: 'link', auto: 'bolt', reply: 'whatsapp' };
+const GROUPS = { all: null, talk: ['call', 'note', 'message', 'reply'], website: ['registration', 'payment'] };
 
 function Timeline({ activities }) {
   const { nameOf } = useApp();
@@ -271,6 +275,8 @@ function Timeline({ activities }) {
   const rows = activities.filter((a) => !GROUPS[show] || GROUPS[show].includes(a.type));
   const title = (a) => {
     if (a.type === 'call') return `Call: ${outcomeLabel(a.data?.outcome)}${a.data?.minutes ? `, ${a.data.minutes} min` : ''}`;
+    if (a.type === 'reply') return 'They wrote on WhatsApp';
+    if (a.type === 'message' && a.data?.sent) return 'WhatsApp sent';
     if (a.type === 'message') return { whatsapp: 'WhatsApp opened', email: 'Email opened', sms: 'SMS' }[a.data?.via] || 'Message';
     if (a.type === 'note') return 'Note';
     if (a.type === 'edit') return 'Details changed';
@@ -279,7 +285,7 @@ function Timeline({ activities }) {
     return a.text;
   };
   const body = (a) => {
-    if (['call', 'message', 'note', 'edit'].includes(a.type)) return a.text;
+    if (['call', 'message', 'reply', 'note', 'edit'].includes(a.type)) return a.text;
     if (a.type === 'followup' && a.text.includes(': ')) return a.text.slice(a.text.indexOf(': ') + 2);
     return '';
   };
@@ -314,6 +320,7 @@ const ANSWER_NAMES = { timeline: 'Wants to start', funding: 'How they will pay',
 
 export default function LeadPanel({ id, queue, onClose, onOpen }) {
   const app = useApp();
+  const nav = useNavigate();
   const { settings, me, users, nameOf } = app;
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
@@ -398,6 +405,7 @@ export default function LeadPanel({ id, queue, onClose, onOpen }) {
             <Btn icon="check" onClick={() => setSheet('call')}>Log a call</Btn>
           </div>
 
+          {lead.waInAt && <button type="button" className={`next-step chat-link${lead.waUnread ? ' new' : ''}`} onClick={() => nav(`/messages/chat/${id}`)}><Icon name="chat" /><span className="grow"><strong>{lead.waUnread ? `${lead.waUnread} new on WhatsApp` : 'WhatsApp chat'}</strong><small>{lead.waText || 'File'} · {ago(lead.waAt)}</small></span><Icon name="right" size={16} /></button>}
           {lead.contactHidden && <p className="muted"><Icon name="alert" size={16} />The phone and email are hidden because this lead is not assigned to you.</p>}
           {!lead.optIn && <p className="warn"><Icon name="alert" size={16} />Asked not to be messaged{lead.consentNote ? `: ${lead.consentNote}` : ''}{lead.consentAt ? ` · recorded ${ago(lead.consentAt)}` : ''}{lead.consentSource ? ` from ${lead.consentSource === 'website' ? 'the website' : lead.consentSource}` : ''}.</p>}
           {lead.paymentFailedAt && !lead.wonAt && <p className="warn"><Icon name="rupee" size={16} />A payment was started but not finished, {ago(lead.paymentFailedAt)}.</p>}
@@ -440,6 +448,8 @@ export default function LeadPanel({ id, queue, onClose, onOpen }) {
               <dt>First seen</dt><dd>{fmtWhen(lead.createdAt)}</dd>
               <dt>Last contact</dt><dd>{lead.lastContactedAt ? `${fmtWhen(lead.lastContactedAt)}, ${lead.callCount} call${lead.callCount === 1 ? '' : 's'} so far` : 'Never'}</dd>
               {answers.map(([k, v]) => <div key={k} className="pair"><dt>{ANSWER_NAMES[k]}</dt><dd>{v}</dd></div>)}
+              {(settings.fields || []).filter((f) => String(lead.custom?.[f.key] ?? '').trim()).map((f) => <div key={f.key} className="pair"><dt>{f.label}</dt><dd>{lead.custom[f.key]}</dd></div>)}
+              {lead.attendedCount > 0 && <><dt>Webinars attended</dt><dd title={(lead.attended || []).map((a) => a.title).filter(Boolean).join(', ')}>{lead.attendedCount}{lead.attended?.length ? `, last ${fmtDate(lead.attended.at(-1).at)}` : ''}</dd></>}
               {lead.reportUrl?.startsWith('https://') && <><dt>Aptitude report</dt><dd><a href={lead.reportUrl} target="_blank" rel="noopener noreferrer">Open report</a></dd></>}
             </dl>
             <div className="tags">

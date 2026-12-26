@@ -29,6 +29,7 @@ export const api = {
   put: (p, body) => request(p, { method: 'PUT', body }),
   patch: (p, body) => request(p, { method: 'PATCH', body }),
   del: (p) => request(p, { method: 'DELETE' }),
+  blob: (p) => request(p, { raw: true }),
   async download(p, name) {
     const url = URL.createObjectURL(await request(p, { raw: true }));
     Object.assign(document.createElement('a'), { href: url, download: name }).click();

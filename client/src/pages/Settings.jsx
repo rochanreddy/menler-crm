@@ -56,6 +56,36 @@ function Pipeline() {
   );
 }
 
+/* ── Own fields ─────────────────────────────────────────────────────────── */
+
+const TYPES = [['text', 'Words'], ['number', 'Number'], ['date', 'Date'], ['choice', 'One of a list']];
+function Fields() {
+  const [v, set, bar] = useDraft('fields');
+  const list = v.fields || [];
+  const { settings } = useApp();
+  const gone = (settings.fields || []).filter((f) => !list.some((x) => x.key === f.key));
+  return (
+    <>
+      <section className="card stack">
+        <h2>Own fields</h2>
+        <p className="muted">Anything you want to keep on a lead that the CRM does not already have. They show on each lead, in the filters, in the export, and can be used in messages.</p>
+        {!list.length && <p className="muted">None yet.</p>}
+        {list.map((f, i) => (
+          <div className="field-edit" key={f.key || `new${i}`}>
+            <Field label="Name"><input maxLength={60} value={f.label} onChange={(e) => set({ fields: put(list, i, { label: e.target.value }) })} /></Field>
+            <Field label="Kind"><select value={f.type} onChange={(e) => set({ fields: put(list, i, { type: e.target.value }) })}>{TYPES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Field>
+            <span className="row nowrap"><IconBtn icon="up" size={15} label="Move up" disabled={!i} onClick={() => set({ fields: swap(list, i, i - 1) })} /><IconBtn icon="down" size={15} label="Move down" disabled={i === list.length - 1} onClick={() => set({ fields: swap(list, i, i + 1) })} /><IconBtn icon="trash" size={15} label="Remove field" onClick={() => set({ fields: list.filter((_, n) => n !== i) })} /></span>
+            {f.type === 'choice' && <Field label="Choices" hint="One on each line"><textarea rows={3} value={(f.options || []).join('\n')} onChange={(e) => set({ fields: put(list, i, { options: e.target.value.split('\n') }) })} /></Field>}
+          </div>
+        ))}
+        <div><Btn icon="plus" onClick={() => set({ fields: [...list, { key: '', label: '', type: 'text', options: [] }] })}>Add a field</Btn></div>
+        {gone.length > 0 && <p className="warn"><Icon name="alert" size={16} /><span>Removing {gone.map((f) => f.label).join(', ')} hides what is written in it on every lead, and any message or filter that uses it stops working.</span></p>}
+      </section>
+      {bar}
+    </>
+  );
+}
+
 /* ── Sharing out new leads ──────────────────────────────────────────────── */
 
 const RULE_FIELDS = [['campaign', 'Campaign'], ['source', 'Form'], ['utm_source', 'UTM source'], ['program', 'Course']];
@@ -148,7 +178,7 @@ function Messages() {
   return (
     <>
       <section className="card stack">
-        <h2>Ready-made messages</h2>
+        <h2>Ready-made replies</h2>
         <p className="muted">Used for WhatsApp and email. These are filled in by themselves: {'{first_name} {my_name} {interest} {course} {city}'}</p>
         {v.templates.map((t, i) => (
           <div className="template" key={i}>
@@ -202,11 +232,75 @@ const COLUMNS = [
   ['owner', 'Owner', /owner|assigned|agent|counsell?or/], ['createdAt', 'Came in on', /creat|added|^date/], ['changedAt', 'Last changed on', /updat|last (activity|contact)|modified/],
   ['source', 'Source', /^(lead )?source$/], ['utm_source', 'UTM source', /utm.?source/], ['campaign', 'Campaign', /campaign|workshop/], ['tags', 'Tags', /tag/], ['program', 'Course', /program|course/],
   ['city', 'City', /city|location/], ['background', 'Background', /background|profession/], ['college', 'College', /college|university/], ['lostReason', 'Lost reason', /lost|reason/], ['note', 'Note', /note|remark|comment|description/],
+  ['optIn', 'Agreed to messages', /opt.?in|consent|subscribed/], ['attended', 'Webinars attended', /attended/],
 ];
 const CHUNK = 500;
 
-function Import() {
+/* Files saved out of Amplifeed. Which is which is read from what is inside, not from the file's name. */
+const PARTS = [['emails', 'Email designs'], ['whatsapp', 'WhatsApp templates'], ['setup', 'Fields, tags and saved filters'], ['journeys', 'Journeys']];
+function readPart(json) {
+  const rows = Array.isArray(json) ? json : Array.isArray(json?.data) ? json.data : null;
+  if (!rows) return json && (Array.isArray(json.views) || Array.isArray(json.fields)) ? ['setup', json] : [];
+  const has = (k) => rows.some((r) => r && k in r);
+  if (has('nodes')) return ['journeys', rows.map(({ id, name, status, nodes }) => ({ id, name, status, nodes: (nodes || []).map((n) => { const { body: _b, html: _h, ...config } = n.data?.config || {}; return { data: { nodeType: n.data?.nodeType, config } }; }) }))];
+  if (has('components') || has('meta_template_id')) return ['whatsapp', rows.map(({ name, language, category, status, components, body }) => ({ name, language, category, status, components, body }))];
+  if (has('html') || has('html_body')) return ['emails', rows.map(({ id, name, subject, html, html_body: old, folder_label: folder }) => ({ id, name, subject, html: html || old, folder_label: folder }))];
+  return [];
+}
+function Amplifeed() {
   const { refresh } = useApp();
+  const input = useRef(null);
+  const [parts, setParts] = useState({});
+  const [out, setOut] = useState(null);
+  const [now, setNow] = useState('');
+  const [error, setError] = useState('');
+  const read = async (files) => {
+    setError(''); setOut(null);
+    const got = {}; const bad = [];
+    for (const f of files) {
+      let kind; let rows;
+      try { [kind, rows] = readPart(JSON.parse(await f.text())); } catch { /* not JSON */ }
+      if (kind) got[kind] = rows; else bad.push(f.name);
+    }
+    setParts((p) => ({ ...p, ...got }));
+    if (bad.length) setError(`Not a file from Amplifeed that we know: ${bad.join(', ')}`);
+  };
+  const go = async () => {
+    setError('');
+    const done = [];
+    try {
+      for (const [k, label] of PARTS.filter(([x]) => parts[x])) {
+        setNow(label);
+        const total = { label, added: 0, kept: 0, notes: [] };
+        const rows = parts[k];
+        const each = k === 'emails' ? 10 : k === 'setup' ? 1 : rows.length; // a few emails at a time: they are large
+        for (let i = 0; i < (k === 'setup' ? 1 : rows.length); i += each) {
+          const r = await api.post('/system/amplifeed', { [k]: k === 'setup' ? rows : rows.slice(i, i + each) });
+          total.added += r.added; total.kept += r.kept; total.notes.push(...r.notes);
+        }
+        done.push(total); setOut([...done]);
+      }
+      setParts({}); refresh();
+    } catch (e) { setError(`${e.message} What came in before this is kept, and running it again is safe.`); }
+    setNow('');
+  };
+  const any = Object.keys(parts).length > 0;
+  return (
+    <section className="card stack">
+      <h2>Bring in the Amplifeed setup</h2>
+      <p className="muted">Email designs, WhatsApp templates, fields, saved filters and journeys, from the files saved out of Amplifeed. Nothing already here is changed, and every journey arrives as a draft.</p>
+      {error && <Problem text={error} />}
+      <div className="row"><input ref={input} type="file" accept=".json" multiple hidden onChange={(e) => { read([...e.target.files]); e.target.value = ''; }} /><Btn icon="upload" disabled={!!now} onClick={() => input.current.click()}>Choose the files</Btn>{any && <Btn kind="primary" busy={!!now} onClick={go}>{now ? `Bringing in: ${now}` : 'Bring them in'}</Btn>}</div>
+      {any && <ul className="plain">{PARTS.filter(([k]) => parts[k]).map(([k, l]) => <li key={k}><span>{l}</span><b>{k === 'setup' ? `${num(parts[k].views?.length)} filters` : num(parts[k].length)}</b></li>)}</ul>}
+      {out && <div className="stack">{out.map((r) => <div key={r.label} className="check-result"><p><strong>{r.label}</strong>: {num(r.added)} added{r.kept ? `, ${num(r.kept)} already here` : ''}.</p>{r.notes.length > 0 && <details><summary>{num(r.notes.length)} to look at</summary><ul className="notes">{r.notes.map((n, i) => <li key={i}>{n}</li>)}</ul></details>}</div>)}</div>}
+    </section>
+  );
+}
+
+const Import = () => <><Contacts /><Amplifeed /></>;
+function Contacts() {
+  const { refresh, settings } = useApp();
+  const columns = [...COLUMNS, ...(settings.fields || []).map((f) => [`custom_${f.key}`, f.label, null])];
   const input = useRef(null);
   const [file, setFile] = useState(null);
   const [map, setMap] = useState({});
@@ -225,8 +319,10 @@ function Import() {
     const [head, ...body] = rows;
     const used = new Set();
     const guess = {};
-    for (const [k, , re] of COLUMNS) {
-      const i = head.findIndex((h, n) => !used.has(n) && re.test(h.trim().toLowerCase()));
+    // Our own fields are looked for first, by their exact name, so a general word does not take their column.
+    const plain = (x) => x.trim().toLowerCase().replace(/^mx[_ ]/, '').replace(/[^a-z0-9]+/g, ' ').trim();
+    for (const [k, label, re] of [...columns].sort((a, b) => !!a[2] - !!b[2])) {
+      const i = head.findIndex((h, n) => !used.has(n) && (re ? re.test(h.trim().toLowerCase()) : [plain(label), plain(k.slice(7))].includes(plain(h))));
       if (i >= 0) { guess[k] = String(i); used.add(i); }
     }
     setFile({ name: f.name, head, body }); setMap(guess);
@@ -259,7 +355,7 @@ function Import() {
       {file && (
         <>
           <h3>Which column is which?</h3>
-          <div className="form-grid">{COLUMNS.map(([k, label]) => (
+          <div className="form-grid">{columns.map(([k, label]) => (
             <Field key={k} label={label} hint={map[k] ? `For example: ${file.body.find((r) => r[map[k]])?.[map[k]]?.slice(0, 40) || 'empty'}` : ''}><select value={map[k] || ''} onChange={(e) => remap(k, e.target.value)}><option value="">Not in this file</option>{file.head.map((h, i) => <option key={i} value={String(i)}>{h || `Column ${i + 1}`}</option>)}</select></Field>
           ))}</div>
           <label className="check"><input type="checkbox" checked={overwrite} onChange={(e) => { setOverwrite(e.target.checked); setCheck(null); }} />For people already here, use the stage and owner from this file</label>
@@ -296,7 +392,7 @@ function Records() {
   );
 }
 
-const TABS = [['pipeline', 'Pipeline', Pipeline], ['sharing', 'Assigning leads', Sharing], ['access', 'Who sees what', Access], ['messages', 'Messages', Messages], ['sources', 'Lead sources', Sources], ['import', 'Import', Import], ['records', 'History', Records]];
+const TABS = [['pipeline', 'Pipeline', Pipeline], ['fields', 'Own fields', Fields], ['sharing', 'Assigning leads', Sharing], ['access', 'Who sees what', Access], ['messages', 'Ready-made replies', Messages], ['sources', 'Lead sources', Sources], ['import', 'Import', Import], ['records', 'History', Records]];
 export default function Settings() {
   const { tab = 'pipeline' } = useParams();
   const Page = (TABS.find(([k]) => k === tab) || TABS[0])[2];

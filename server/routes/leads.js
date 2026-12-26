@@ -1,9 +1,10 @@
 import { Router } from 'express';
-import { Activity, Lead, Task, User, audit, notify } from '../lib/models.js';
+import { Activity, CampaignPerson, Lead, Message, Task, User, audit, notify } from '../lib/models.js';
 import { canSeeContact, leadScope, maskContact, requireRole, requireUser, teamIds } from '../lib/auth.js';
 import { ORIGINS, cityKey, leadFilter } from '../lib/filters.js';
 import { applyStage, assignLeads, findDuplicate, finishTasks, log, markContacted, refreshFollowUp, scoreOf, scoreParts, setConsent, setContact, setTotals } from '../lib/leads.js';
 import { Batch } from '../lib/intake.js';
+import { moveRuns } from '../lib/journeys.js';
 import { getSettings, stageOf } from '../lib/settings.js';
 import { emailKey, fail, isId, istDay, list, phoneKey, str, toDate } from '../lib/util.js';
 
@@ -148,6 +149,7 @@ leads.get('/export', requireRole('admin'), async (req, res) => {
     ['Next follow-up', (l) => day(l.nextFollowUpAt)], ['Paid for courses', (l) => l.paidCourse], ['Paid in total', (l) => l.paidTotal], ['Lost reason', (l) => l.lostReason],
     // An opt-out has to travel with the row, or the next tool to read this file will message them.
     ['Messages allowed', (l) => (l.optIn ? 'Yes' : 'No')], ['Consent recorded', (l) => day(l.consentAt)], ['Consent from', (l) => l.consentSource],
+    ['Webinars attended', (l) => l.attendedCount || 0], ...(settings.fields || []).map((f) => [f.label, (l) => l.custom?.[f.key] ?? '']),
   ];
   const rows = await hide(req, await Lead.find(match).sort({ createdAt: -1 }).limit(50_000).lean());
   await audit(req.user, 'Exported leads', `${rows.length} leads`);
@@ -305,6 +307,18 @@ leads.patch('/:id', async (req, res) => {
       diff.push(`${label}: ${l[f] || 'empty'} → ${str(b[f], 200) || 'empty'}`);
       if (f === 'phone' || f === 'email') setContact(l, { [f]: str(b[f], 200) });
       else l[f] = str(b[f], 200);
+    }
+    if (b.custom && typeof b.custom === 'object') {
+      const own = { ...(l.custom || {}) };
+      for (const f of settings.fields || []) {
+        if (!Object.hasOwn(b.custom, f.key) || str(b.custom[f.key], 500) === String(own[f.key] ?? '')) continue;
+        const v = str(b.custom[f.key], 500);
+        if (v && f.type === 'number' && !Number.isFinite(Number(v))) throw fail(400, `${f.label} should be a number.`);
+        diff.push(`${f.label}: ${own[f.key] || 'empty'} → ${v || 'empty'}`);
+        own[f.key] = v;
+      }
+      l.custom = own;
+      l.markModified('custom');
     }
     if (b.tags !== undefined) l.tags = [...new Set(list(b.tags).map((t) => t.toLowerCase().slice(0, 40)))];
     if (typeof b.optIn === 'boolean' && b.optIn !== l.optIn) {
@@ -497,6 +511,12 @@ leads.post('/:id/merge', requireRole('admin', 'manager'), async (req, res) => {
     l.campaigns = [...new Set([...l.campaigns, ...other.campaigns])];
     l.tags = [...new Set([...l.tags, ...other.tags])];
     l.callCount += other.callCount;
+    l.custom = { ...(other.custom || {}), ...Object.fromEntries(Object.entries(l.custom || {}).filter(([, v]) => v !== '' && v != null)) };
+    l.markModified('custom');
+    const came = other.attended.filter((a) => !l.attended.some((x) => x.key === a.key));
+    // Counts brought in from a file have no list behind them, so the larger one stands.
+    l.attendedCount = Math.max(l.attendedCount + came.length, other.attendedCount);
+    l.attended.push(...came);
     // If either record said no, the joined one says no, and keeps the reason it was given.
     if (!other.optIn && l.optIn) {
       setConsent(l, false, { source: other.consentSource || 'merge', note: other.consentNote });
@@ -513,6 +533,15 @@ leads.post('/:id/merge', requireRole('admin', 'manager'), async (req, res) => {
   });
   await Activity.updateMany({ lead: other._id }, { $set: { lead: lead._id } });
   await Task.updateMany({ lead: other._id }, { $set: { lead: lead._id, owner: lead.owner } });
+  await moveRuns(other._id, lead._id);
+  await Message.updateMany({ lead: other._id }, { $set: { lead: lead._id } });
+  for (const p of await CampaignPerson.find({ lead: other._id }).select('_id').lean()) {
+    await CampaignPerson.updateOne({ _id: p._id }, { $set: { lead: lead._id } }).catch(async (err) => { if (err.code !== 11000) throw err; await CampaignPerson.deleteOne({ _id: p._id }); });
+  }
+  if (other.waAt) {
+    const newer = !lead.waAt || other.waAt > lead.waAt;
+    await Lead.updateOne({ _id: lead._id }, { $max: { waInAt: other.waInAt }, $inc: { waUnread: other.waUnread || 0 }, ...(newer ? { $set: { waAt: other.waAt, waText: other.waText } } : {}) });
+  }
   await Lead.deleteOne({ _id: other._id });
   await log(lead, req.user, 'merge', `Joined with another record: ${[other.name, other.phone, other.email].filter(Boolean).join(', ')}`);
   lead.nextFollowUpAt = await refreshFollowUp(lead._id);

@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { addDays, ago, api, dayLabel, dayValue, daysSince, fmtDate, fmtShort, fmtWhen, istDay, leadChanged, nice, num, query, relative, rupees, telLink } from '../lib.js';
 import { Avatar, Btn, Choose, Confirm, Drop, Empty, Field, Heat, Icon, IconBtn, Modal, Problem, Sk, Skeleton, StagePill, useApp, useLoad, useSave } from '../ui.jsx';
 import { readFilter } from '../filterText.js';
 import { StageDialog, needsDialog } from '../LeadPanel.jsx';
+import MoreFilter, { countMore, sayMore } from '../MoreFilter.jsx';
 
-const FILTERS = ['q', 'stage', 'source', 'utm_source', 'campaign', 'owner', 'tag', 'program', 'dateField', 'from', 'to', 'followup', 'heat', 'paid', 'contact', 'stuck', 'lostReason', 'channel', 'origin', 'work', 'city', 'college', 'start', 'funding', 'signups', 'calls', 'test', 'reach', 'utm_campaign'];
-const MORE = ['source', 'signups', 'utm_source', 'utm_campaign', 'tag', 'paid', 'lostReason', 'followup', 'stuck', 'college', 'funding', 'calls', 'test', 'reach'];
+const FILTERS = ['q', 'stage', 'source', 'utm_source', 'campaign', 'owner', 'tag', 'program', 'dateField', 'from', 'to', 'followup', 'heat', 'paid', 'contact', 'stuck', 'lostReason', 'channel', 'origin', 'work', 'city', 'college', 'start', 'funding', 'signups', 'calls', 'test', 'reach', 'utm_campaign', 'more'];
+const MORE = ['more', 'source', 'signups', 'utm_source', 'utm_campaign', 'tag', 'paid', 'lostReason', 'followup', 'stuck', 'college', 'funding', 'calls', 'test', 'reach'];
 const opt = (pairs) => pairs.map(([value, label]) => ({ value, label }));
 const DATE_FIELDS = opt([['createdAt', 'Came in'], ['lastRegisteredAt', 'Last signed up'], ['assignedAt', 'Assigned'], ['lastContactedAt', 'Last contacted'], ['stageChangedAt', 'Stage changed'], ['wonAt', 'Won'], ['nextFollowUpAt', 'Follow-up due']]);
 
@@ -91,6 +92,7 @@ function FilterBar({ filters, set, active, views, onSave, onDelete }) {
   const { data: facets, error: facetsError } = useLoad('/leads/facets', { on: ['lead-changed'] });
   const [q, setQ] = useState(filters.q);
   const [more, setMore] = useState(() => MORE.some((k) => filters[k]));
+  const [finer, setFiner] = useState(false);
   const from = useRef(filters.q);
   useEffect(() => { if (filters.q !== from.current) { from.current = filters.q; setQ(filters.q); } }, [filters.q]);
   useEffect(() => {
@@ -180,12 +182,14 @@ function FilterBar({ filters, set, active, views, onSave, onDelete }) {
             {pick('tag', 'Tag', facet('tag'))}
             {pick('lostReason', 'Lost because', settings.lostReasons.map((r) => ({ value: r, label: r })))}
             <button type="button" className={`chip${filters.stuck ? ' on' : ''}`} aria-pressed={!!filters.stuck} onClick={() => set({ stuck: filters.stuck ? '' : '1' })}>Stuck</button>
+            <button type="button" className={`chip${filters.more ? ' on' : ''}`} title={filters.more ? sayMore(filters.more, settings) : 'Contains, is not, is empty, at least'} onClick={() => setFiner(true)}>{filters.more ? `Conditions: ${countMore(filters.more)}` : 'Conditions'}</button>
           </>
         )}
         <button type="button" className="link" onClick={() => setMore(!more)}>{more ? 'Fewer filters' : 'More filters'}</button>
         {active > 0 && <button type="button" className="link" onClick={onSave}><Icon name="star" size={13} />Save this filter</button>}
         {active > 0 && <button type="button" className="link" onClick={() => { from.current = ''; setQ(''); set(Object.fromEntries(FILTERS.map((k) => [k, '']))); }}>Clear all</button>}
       </div>
+      {finer && <MoreFilter value={filters.more} onChange={(more) => set({ more })} onClose={() => setFiner(false)} />}
     </div>
   );
 }
@@ -582,6 +586,11 @@ export default function Leads() {
   const [busy, save] = useSave();
   const { data: views, reload } = useLoad('/views');
   const board = params.get('view') === 'board';
+  const nav = useNavigate();
+  const message = async () => {
+    const r = await save(() => api.post('/campaigns', { name: `Message to leads, ${fmtShort(new Date())}`, channel: 'whatsapp', filters: Object.fromEntries(Object.entries(filters).filter(([, v]) => v)), data: {}, options: { skipPaid: true, gapDays: 3, perMinute: 60 } }));
+    if (r) nav(`/messages/campaigns/${r.campaign._id}`);
+  };
   return (
     <>
       <div className="page-head">
@@ -589,6 +598,7 @@ export default function Leads() {
         <div className="seg" role="group" aria-label="View"><button type="button" aria-pressed={!board} onClick={() => set({ view: '' })}>List</button><button type="button" aria-pressed={board} onClick={() => set({ view: 'board' })}>Pipeline</button></div>
         <span className="grow" />
         {me.role === 'admin' && <Btn icon="download" busy={busy} onClick={() => save(() => api.download(`/leads/export?${query(filters)}`, `menler-leads-${istDay()}.csv`), 'Download ready')}>Export</Btn>}
+        {me.role === 'admin' && active > 0 && <Btn icon="send" busy={busy} title="Make a WhatsApp or email campaign for these leads. Nothing is sent yet" onClick={message}>Message these</Btn>}
         <Btn icon="plus" kind={me.role === 'sales' ? 'primary' : undefined} onClick={() => setAdding(true)}>Add lead</Btn>
         {me.role !== 'sales' && <Btn icon="user" kind="primary" onClick={() => setAssigning(true)}>Assign leads</Btn>}
       </div>

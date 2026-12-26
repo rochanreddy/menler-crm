@@ -36,6 +36,7 @@ export const DEFAULTS = {
   // manual: the admin assigns. auto: new leads are shared out in turn.
   // rules: [{ field: source|campaign|utm_source|program, value, users: [id] }]
   assignment: { mode: 'manual', rules: [] },
+  fields: [], // the admin's own fields on a lead: [{ key, label, type: text | number | date | choice, options }]
   autoWin: true, // a course payment moves the lead to Won by itself
   inboundKey: '', // secret in the address other tools post leads to
   // What a salesperson's list holds: assigned = their own, team = their

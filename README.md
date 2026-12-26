@@ -22,6 +22,41 @@ Everybody gets their own login. An admin adds people under **Team**; the tempora
 - The first run brings in the whole history without notifying anybody.
 - Other forms can send leads to the private address under Settings, Lead sources.
 
+## Automations
+
+An admin makes these under **Automations**: when something happens, wait, then set a follow-up, send an alert, change the stage, reassign or tag. Four ready-made ones are added, switched off.
+
+- Checked every minute by the server (`server/lib/automations.js`), from what is saved on each lead. A restart loses nothing.
+- Only things that happen after an automation is switched on count, and only for new leads unless it is told otherwise. Imported files are never "new".
+- A course payment, or a won, closed or invalid lead, ends every automation for that person.
+- The same event is never acted on twice, one automation touches a lead at most 3 times a week, and anything more than 2 days late is skipped.
+- They do not send anything to leads. Journeys do.
+
+### Messages to leads (journeys)
+
+A canvas of boxes: a trigger (someone registers, pays, moves stage…), then Zoom, WhatsApp, email, waits and yes/no branches. Code: `server/lib/journeys.js` (engine), `channels.js` (sending).
+
+- A journey is published in **test mode** (works everything out on real registrations, sends nothing) or to **send for real**.
+- Only things that happen after publishing count. A box is done once per person, and a message whose sending was cut off is never repeated.
+- Reminders are counted from the event's date. Changing the date and publishing again moves the reminders of people already waiting.
+- WhatsApp can only start a chat with a template approved by Meta. The blanks are sent in the order they appear in the text.
+- Delivered, read and replied come from Meta's webhook. Without it, "sent" means the service accepted it.
+- "Wait for a reply" needs the webhook too.
+- Each service is off until its keys are set on the server. See `server/.env.example`.
+
+### Messages: inbox, campaigns, templates, results
+
+- **Inbox** (`server/lib/inbox.js`): WhatsApp replies land on the lead. Free text works for 24 hours after they write; after that only an approved template. Salespeople see their own leads' chats, admins see all and the other tabs.
+- **Campaigns** (`campaigns.js`): one message to everyone a filter finds. People who opted out are always left out, nothing goes out between 9 pm and 8 am, and it pauses itself if 4 in 10 fail. Email campaigns need Brevo or Resend.
+- **Templates** (`templates.js`): WhatsApp ones are read from Meta, emails are kept here.
+- **Own fields** (Settings): extra fields on a lead, usable in filters, conditions and messages.
+- **Moving from Amplifeed** (Settings, Import; `amplifeed.js`): takes the saved journeys, templates, fields and filters. Journeys arrive as drafts. Never commit those files here.
+- **Codes for website forms** (`routes/otp.js`): off until an Authentication template is set. The websites do not use it yet.
+
+Everything that sends:
+
+- `AUTOMATIONS=off` stops them on a server.
+
 ## Run it here
 
 ```

@@ -48,6 +48,44 @@ const CITY = { bengaluru: 'bangalore', banglore: 'bangalore', 'new delhi': 'delh
 export const cityKey = (c) => { const k = String(c || '').split(',')[0].trim().toLowerCase(); return CITY[k] || k; };
 const cityMatch = (key) => ({ city: new RegExp(`^\\s*(${[key, ...Object.keys(CITY).filter((k) => CITY[k] === key)].map(escapeRe).join('|')})\\s*(,.*)?$`, 'i') });
 
+/* ── Finer conditions ───────────────────────────────────────────────────── */
+
+// Groups joined by "and" or "or": [['and', [['campaign', 'contains', 'rag'], …]], …]. Every group must hold.
+export const MORE_FIELDS = ['campaign', 'city', 'source', 'utm_source', 'utm_medium', 'utm_campaign', 'background', 'college', 'attended'];
+export const MORE_OPS = ['contains', 'not_contains', 'is', 'is_not', 'empty', 'not_empty', 'gte', 'lte'];
+export function readMore(text) {
+  try {
+    const groups = JSON.parse(String(text || '[]'));
+    return (Array.isArray(groups) ? groups : []).slice(0, 10).map((g) => [g?.[0] === 'or' ? 'or' : 'and', (Array.isArray(g?.[1]) ? g[1] : []).slice(0, 20).map((c) => (Array.isArray(c) ? c : []).slice(0, 3).map((x) => str(x, 200)))]).filter(([, c]) => c.length);
+  } catch { return []; }
+}
+function condition([field, op, value = ''], settings) {
+  const own = (settings.fields || []).find((f) => f.key === field);
+  if ((!MORE_FIELDS.includes(field) && !own) || !MORE_OPS.includes(op)) return null;
+  if (!['empty', 'not_empty'].includes(op) && !value) return null;
+  if (field === 'attended' || ['gte', 'lte'].includes(op)) {
+    const n = Number(value);
+    if (field !== 'attended') return !Number.isFinite(n) ? null : { $expr: { [`$${op}`]: [{ $convert: { input: `$${own ? `custom.${field}` : field}`, to: 'double', onError: op === 'gte' ? -Infinity : Infinity, onNull: op === 'gte' ? -Infinity : Infinity } }, n] } };
+    if (op === 'empty' || op === 'not_empty') return { attendedCount: op === 'empty' ? { $not: { $gt: 0 } } : { $gt: 0 } };
+    if (!Number.isFinite(n)) return null;
+    // Leads from before this was counted have nothing here, which means none.
+    if (op === 'gte') return n > 0 ? { attendedCount: { $gte: n } } : {};
+    if (op === 'lte') return { attendedCount: { $not: { $gt: n } } };
+    const is = n ? { attendedCount: n } : { attendedCount: { $not: { $gt: 0 } } };
+    return op === 'is' ? is : not(is);
+  }
+  // A campaign is written "Build your first RAG app" in one place and "build-your-first-rag-app" in another.
+  const paths = own ? [`custom.${field}`] : field === 'campaign' ? ['campaigns', 'registrations.label'] : [field];
+  const words = field === 'campaign' ? value.trim().split(/[\s_-]+/).filter(Boolean).map(escapeRe).join('[\\s_-]+') : escapeRe(value.trim());
+  const any = (v) => ({ $or: paths.map((p) => ({ [p]: v })) });
+  const none = field === 'campaign' ? { 'campaigns.0': { $exists: false } } : { [paths[0]]: { $in: ['', null] } };
+  return {
+    contains: () => any(new RegExp(words, 'i')), not_contains: () => not(...paths.map((p) => ({ [p]: new RegExp(words, 'i') }))),
+    is: () => any(new RegExp(`^\\s*${words}\\s*$`, 'i')), is_not: () => not(...paths.map((p) => ({ [p]: new RegExp(`^\\s*${words}\\s*$`, 'i') }))),
+    empty: () => none, not_empty: () => not(none),
+  }[op]();
+}
+
 /** Turns the filter bar into a Mongo query. The list, board, export and bulk actions all use this one. */
 export function leadFilter(q = {}, settings) {
   const and = [];
@@ -111,6 +149,11 @@ export function leadFilter(q = {}, settings) {
   if (q.stuck === '1') {
     const stages = settings.stages.filter((s) => s.kind === 'open' && s.stale > 0);
     and.push({ $or: stages.map((s) => ({ stage: s.key, stageChangedAt: { $lt: new Date(Date.now() - s.stale * DAY) } })) });
+  }
+
+  for (const [join, rows] of readMore(q.more)) {
+    const c = rows.map((r) => condition(r, settings)).filter(Boolean);
+    if (c.length) and.push({ [`$${join}`]: c });
   }
 
   const text = str(q.q, 100);

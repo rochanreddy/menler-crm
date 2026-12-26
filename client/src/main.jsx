@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { ago, api, getToken, setToken } from './lib.js';
@@ -11,6 +11,8 @@ import './styles.css';
 
 const Reports = lazy(() => import('./pages/Reports.jsx'));
 const Team = lazy(() => import('./pages/Team.jsx'));
+const Messages = lazy(() => import('./pages/Messages.jsx'));
+const Automations = lazy(() => import('./pages/Automations.jsx'));
 const Settings = lazy(() => import('./pages/Settings.jsx'));
 
 /* ── Signing in ─────────────────────────────────────────────────────────── */
@@ -120,8 +122,8 @@ function Bell() {
         <div className="bell">
           <div className="section-head"><h3>Notifications</h3>{data?.unread > 0 && <button type="button" className="link" onClick={() => api.post('/bell/read').then(reload)}>Mark all read</button>}</div>
           {data?.items.map((n) => (
-            <button type="button" key={n._id} className={`note-row${n.readAt ? '' : ' new'}`} onClick={() => { close(); if (n.lead) openLead(n.lead); else nav(n.kind === 'unassigned' ? '/leads?owner=none' : '/leads'); }}>
-              <Icon name={{ payment: 'rupee', won: 'star', returned: 'refresh' }[n.kind] || 'leads'} size={16} /><span>{n.text}<small>{ago(n.at)}</small></span>
+            <button type="button" key={n._id} className={`note-row${n.readAt ? '' : ' new'}`} onClick={() => { close(); if (n.kind === 'message' && n.lead) nav(`/messages/chat/${n.lead}`); else if (n.kind === 'campaign') nav('/messages/campaigns'); else if (n.lead) openLead(n.lead); else nav(n.kind === 'unassigned' ? '/leads?owner=none' : '/leads'); }}>
+              <Icon name={{ payment: 'rupee', won: 'star', returned: 'refresh', automation: 'bolt', message: 'chat', campaign: 'send' }[n.kind] || 'leads'} size={16} /><span>{n.text}<small>{ago(n.at)}</small></span>
             </button>
           ))}
           {data && !data.items.length && <p className="muted pad">Nothing yet. New leads and payments show up here.</p>}
@@ -159,9 +161,17 @@ function Me({ onOut, setMe }) {
 /* ── The frame ──────────────────────────────────────────────────────────── */
 
 const NAV = [
-  ['/', 'today', 'Today'], ['/leads', 'leads', 'Leads'], ['/follow-ups', 'calendar', 'Follow-ups'], ['/reports', 'reports', 'Reports'],
-  ['/team', 'team', 'Team', ['admin', 'manager']], ['/settings', 'settings', 'Settings', ['admin']],
+  ['/', 'today', 'Today'], ['/leads', 'leads', 'Leads'], ['/follow-ups', 'calendar', 'Follow-ups'], ['/messages', 'chat', 'Messages'], ['/reports', 'reports', 'Reports'],
+  ['/team', 'team', 'Team', ['admin', 'manager']], ['/automations', 'bolt', 'Automations', ['admin']], ['/settings', 'settings', 'Settings', ['admin']],
 ];
+
+/** A page that breaks must not take the menu down with it. Going to another page clears it. */
+class Guard extends Component {
+  state = { broken: false };
+  static getDerivedStateFromError() { return { broken: true }; }
+  componentDidUpdate(old) { if (this.state.broken && old.at !== this.props.at) this.setState({ broken: false }); }
+  render() { return this.state.broken ? <Problem text="Something went wrong on this page." retry={() => window.location.reload()} /> : this.props.children; }
+}
 
 function Frame({ setMe, onOut }) {
   const { me, openLead } = useApp();
@@ -172,26 +182,29 @@ function Frame({ setMe, onOut }) {
   useEffect(() => { document.querySelector('.page')?.scrollTo?.(0, 0); }, [pathname]);
   const items = NAV.filter(([, , , roles]) => !roles || roles.includes(me.role));
   const { queue } = useApp();
+  const { data: chats } = useLoad('/messages/unread', { every: 20_000, on: ['chats-changed'] });
   return (
     <div className="frame">
       <nav className="side" aria-label="Main">
         <div className="side-logo"><Wordmark size={22} note="CRM" /></div>
-        {items.map(([to, icon, label]) => <NavLink key={to} to={to} end={to === '/'}><Icon name={icon} size={19} /><span>{label}</span></NavLink>)}
+        {items.map(([to, icon, label]) => <NavLink key={to} to={to} end={to === '/'}><Icon name={icon} size={19} /><span>{label}</span>{to === '/messages' && chats?.unread > 0 && <b className="count" aria-label={`${chats.unread} not read`}>{chats.unread > 99 ? '99+' : chats.unread}</b>}</NavLink>)}
       </nav>
       <div className="main">
         <header className="top"><Search /><Bell /><Me setMe={setMe} onOut={onOut} /></header>
         <main className="page">
-          <Suspense fallback={<Starting inside />}>
+          <Guard at={pathname}><Suspense fallback={<Starting inside />}>
             <Routes>
               <Route path="/" element={<Today />} />
               <Route path="/leads" element={<Leads />} />
               <Route path="/follow-ups" element={<FollowUps />} />
+              <Route path="/messages/*" element={<Messages />} />
               <Route path="/reports" element={<Reports />} />
               {me.role !== 'sales' && <Route path="/team" element={<Team />} />}
+              {me.role === 'admin' && <Route path="/automations/*" element={<Automations />} />}
               {me.role === 'admin' && <Route path="/settings/:tab?" element={<Settings />} />}
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
-          </Suspense>
+          </Suspense></Guard>
         </main>
       </div>
       {leadId && <LeadPanel id={leadId} queue={queue} onClose={close} onOpen={(id) => openLead(id, queue)} />}

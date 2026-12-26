@@ -2,7 +2,9 @@ import crypto from 'node:crypto';
 import { Router } from 'express';
 import { Audit, Config, Lead, User, View, audit } from '../lib/models.js';
 import { requireRole, requireUser } from '../lib/auth.js';
-import { applyStage } from '../lib/leads.js';
+import { applyStage, setConsent } from '../lib/leads.js';
+import { BLANKS, OWNER_BLANKS } from '../lib/journeys.js';
+import { bringEmails, bringJourneys, bringSetup, bringWhatsApp } from '../lib/amplifeed.js';
 import { Batch, addRegistration, announce, courseInterest, intake } from '../lib/intake.js';
 import { getSettings, saveSettings, stageOf } from '../lib/settings.js';
 import { syncOnce } from '../lib/sync.js';
@@ -48,6 +50,25 @@ async function cleanStages(input, now) {
   return out;
 }
 
+/** A name that can be written inside { } in a message. */
+export const fieldKey = (label) => { const k = String(label).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^[^a-z]+|_+$/g, '').slice(0, 40); return k || 'field'; };
+export function cleanFields(input, now) {
+  if (input.length > 60) throw fail(400, 'Keep to 60 fields or fewer.');
+  const taken = new Set([...BLANKS, ...OWNER_BLANKS]);
+  return input.map((f) => {
+    const label = str(f?.label, 60);
+    if (!label) throw fail(400, 'Every field needs a name.');
+    // The key never changes once it is made: what is written on leads, and in messages, hangs on it.
+    let key = (now.fields || []).some((x) => x.key === f.key) ? f.key : fieldKey(label);
+    for (let i = 2; taken.has(key); i++) key = `${fieldKey(label).slice(0, 36)}_${i}`;
+    taken.add(key);
+    const type = ['text', 'number', 'date', 'choice'].includes(f.type) ? f.type : 'text';
+    const options = type === 'choice' ? [...new Set((Array.isArray(f.options) ? f.options : String(f.options || '').split('\n')).map((x) => str(x, 100)).filter(Boolean))].slice(0, 60) : [];
+    if (type === 'choice' && !options.length) throw fail(400, `Add the choices for “${label}”.`);
+    return { key, label, type, options };
+  });
+}
+
 settings.put('/', requireRole('admin'), async (req, res) => {
   const b = req.body || {};
   const now = await getSettings();
@@ -66,6 +87,7 @@ settings.put('/', requireRole('admin'), async (req, res) => {
       .filter((c) => c.key && c.label && c.match.length);
     if (!patch.courses.length) throw fail(400, 'Keep at least one course.');
   }
+  if (Array.isArray(b.fields)) patch.fields = cleanFields(b.fields, now);
   if (typeof b.autoWin === 'boolean') patch.autoWin = b.autoWin;
   if (['assigned', 'team', 'all'].includes(b.leadVisibility)) patch.leadVisibility = b.leadVisibility;
   if (['everyone', 'manager', 'admin'].includes(b.contactMasking)) patch.contactMasking = b.contactMasking;
@@ -97,7 +119,7 @@ views.post('/', async (req, res) => {
   const name = str(req.body?.name, 60);
   if (!name) throw fail(400, 'Give this filter a name.');
   const filters = {};
-  for (const [k, v] of Object.entries(req.body?.filters || {})) if (/^\w{1,20}$/.test(k) && str(v, 1000)) filters[k] = str(v, 1000);
+  for (const [k, v] of Object.entries(req.body?.filters || {})) if (/^\w{1,20}$/.test(k) && str(v, 2000)) filters[k] = str(v, 2000);
   res.status(201).json({ view: await View.create({ name, filters, owner: req.user._id, shared: canShare(req.user) && !!req.body?.shared }) });
 });
 views.delete('/:id', async (req, res) => {
@@ -167,6 +189,9 @@ system.post('/import', async (req, res) => {
       name: str(r.name, 120), phone: str(r.phone, 30), email: str(r.email, 200), city: str(r.city, 100), background: str(r.background, 100), college: str(r.college, 200),
       program: courseInterest(cfg, r.program), source: str(r.source, 120) || str(b.source, 120) || 'import', utm_source: str(r.utm_source, 120),
       campaigns: list(r.campaign), tags: list(String(r.tags || '').replace(/[;|]/g, ',')).map((t) => t.toLowerCase().slice(0, 40)),
+      optIn: str(r.optIn) ? !/^(no|n|false|0|opted[\s_-]?out|unsubscribed|blocked)$/i.test(str(r.optIn)) : null,
+      attended: Math.max(0, Math.round(Number(r.attended) || 0)),
+      custom: Object.fromEntries((cfg.fields || []).map((f) => [f.key, str(r[`custom_${f.key}`], 500)]).filter(([, v]) => v)),
       note: str(r.note, 4000), lostReason: str(r.lostReason, 100), at: sheetDate(r.createdAt) || new Date(), changedAt: sheetDate(r.changedAt), stage, owner,
     });
   }
@@ -189,6 +214,14 @@ system.post('/import', async (req, res) => {
       // Past the first stage means somebody has already spoken to them.
       if (r.stage.key !== 'created' && !lead.firstContactedAt) { lead.firstContactedAt = at; lead.lastContactedAt = at; }
     }
+    // A "no" in the file always counts. A "yes" never undoes a "no" given here.
+    if (r.optIn === false && (lead.optIn || !lead.consentSource)) setConsent(lead, false, { source: 'import', by: req.user, note: 'From a file' });
+    if (r.attended > (lead.attendedCount || 0)) lead.attendedCount = r.attended;
+    if (Object.keys(r.custom).length) {
+      const had = Object.fromEntries(Object.entries(lead.custom || {}).filter(([, v]) => v !== '' && v != null));
+      lead.custom = b.overwrite === true ? { ...had, ...r.custom } : { ...r.custom, ...had };
+      lead.markModified('custom');
+    }
     for (const c of r.campaigns) if (!lead.campaigns.includes(c)) lead.campaigns.push(c);
     for (const t of r.tags) if (!lead.tags.includes(t)) lead.tags.push(t);
     if (isNew) batch.note(lead, 'created', 'Brought in from a file', new Date(), {}, req.user._id);
@@ -207,6 +240,16 @@ system.post('/import', async (req, res) => {
   const added = new Set(results.filter((r) => r.isNew).map((r) => String(r.lead._id)));
   const updated = new Set(results.map((r) => String(r.lead._id)).filter((x) => !added.has(x)));
   res.json({ added: added.size, updated: updated.size, skipped, unknown });
+});
+
+/** The messages, filters and journeys that were set up in Amplifeed. Sent in pieces, as the files are large. */
+system.post('/amplifeed', async (req, res) => {
+  const b = req.body || {};
+  const [what, work] = Array.isArray(b.emails) ? ['emails', bringEmails] : Array.isArray(b.whatsapp) ? ['WhatsApp templates', bringWhatsApp] : Array.isArray(b.journeys) ? ['journeys', bringJourneys] : b.setup && typeof b.setup === 'object' ? ['fields and filters', bringSetup] : [];
+  if (!work) throw fail(400, 'This is not a file from Amplifeed that we know.');
+  const r = await work(b.emails || b.whatsapp || b.journeys || b.setup, req.user, cleanFields);
+  if (r.added) await audit(req.user, 'Brought in from Amplifeed', `${r.added} ${what}`);
+  res.json(r);
 });
 
 /* ── Leads posted by other tools (Meta lead forms through Zapier, etc.) ─── */
