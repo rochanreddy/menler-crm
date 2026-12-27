@@ -3,14 +3,15 @@ import express, { Router } from 'express';
 import cors from 'cors';
 import jwt from 'jsonwebtoken';
 import { Otp } from '../lib/models.js';
-import { connected, sendEmail, sendWhatsApp, waNumber } from '../lib/channels.js';
+import { connected, sendEmail, sendSmsCode, sendWhatsApp, waNumber } from '../lib/channels.js';
 import { emailHtml } from '../lib/journeys.js';
 import { secret } from '../lib/auth.js';
 import { DAY, emailKey, fail, str } from '../lib/util.js';
 
 /**
  * One-time codes for the forms on our own websites, in place of Amplifeed's.
- * A phone number gets its code on WhatsApp, an email address by email.
+ * A phone number gets its code by text, or on WhatsApp where a text cannot go
+ * (outside India, or before SMS is set up). An email address gets it by email.
  */
 export const otp = Router();
 const env = (k, or = '') => String(process.env[k] || or).trim();
@@ -22,14 +23,17 @@ otp.use(cors({ origin: (o, cb) => cb(null, !!o && sites().includes(o)), methods:
 otp.use(express.json({ limit: '5kb' }));
 
 const hash = (id, code) => crypto.createHmac('sha256', secret()).update(`otp:${id}:${code}`).digest('hex');
-const sms = () => connected().whatsapp && env('WHATSAPP_OTP_TEMPLATE');
+const onWhatsApp = () => connected().whatsapp && !!env('WHATSAPP_OTP_TEMPLATE');
+/** The ways a code can reach this number, best first. */
+const waysTo = (phone) => [connected().sms && phone.startsWith('91') && phone.length === 12 && 'sms', onWhatsApp() && 'whatsapp'].filter(Boolean);
 
 otp.post('/send', async (req, res) => {
   const given = str(req.body?.identifier, 200);
   const email = emailKey(given);
   const phone = email ? '' : waNumber(given);
   if (!email && !phone) throw fail(400, 'That phone number or email is not valid.');
-  if (email ? !connected().email : !sms()) throw fail(503, email ? 'Codes by email are not available right now.' : 'Codes on WhatsApp are not available right now. Use your email instead.');
+  const ways = email ? [connected().email && 'email'].filter(Boolean) : waysTo(phone);
+  if (!ways.length) throw fail(503, email ? 'Codes by email are not available right now.' : 'Codes to this number are not available right now. Use your email instead.');
   const to = email || phone;
   const ago = (t) => ({ $gte: new Date(Date.now() - t) });
   const [last, hour, fromHere, today] = await Promise.all([
@@ -41,17 +45,27 @@ otp.post('/send', async (req, res) => {
 
   const id = crypto.randomBytes(18).toString('base64url');
   const code = String(crypto.randomInt(1_000_000)).padStart(6, '0');
-  await Otp.create({ _id: id, to, channel: email ? 'email' : 'whatsapp', hash: hash(id, code), ip: req.ip });
-  try {
-    if (email) await sendEmail({ to, subject: `${code} is your verification code`, html: emailHtml({ body: `Your verification code is ${code}\n\nIt works for 10 minutes. If you did not ask for it, you can ignore this email.` }), text: `Your verification code is ${code}. It works for 10 minutes.` });
+  await Otp.create({ _id: id, to, channel: ways[0], hash: hash(id, code), ip: req.ip });
+  let channel = ways[0];
+  const send = async (way) => {
+    if (way === 'email') await sendEmail({ to, subject: `${code} is your verification code`, html: emailHtml({ body: `Your verification code is ${code}\n\nIt works for 10 minutes. If you did not ask for it, you can ignore this email.` }), text: `Your verification code is ${code}. It works for 10 minutes.` });
+    else if (way === 'sms') await sendSmsCode({ to, code });
     // Meta's code templates have the code twice: in the words, and behind the "copy" button.
     else await sendWhatsApp({ to, template: env('WHATSAPP_OTP_TEMPLATE'), lang: env('WHATSAPP_OTP_LANG', 'en'), params: [code], buttonValue: code });
+  };
+  try {
+    await send(channel).catch(async (err) => {
+      if (!ways[1]) throw err;
+      console.error('[otp] text not sent, using WhatsApp:', err.message);
+      [, channel] = ways;
+      await send(channel);
+    });
   } catch (err) {
     console.error('[otp] not sent:', err.message);
     throw fail(502, email ? 'We could not send the code. Check the email address and try again.' : 'We could not send the code. Use your email instead.');
   }
-  await Otp.updateOne({ _id: id }, { $set: { sent: true } });
-  res.json({ id, channel: email ? 'email' : 'whatsapp', seconds: LIVE / 1000 });
+  await Otp.updateOne({ _id: id }, { $set: { sent: true, channel } });
+  res.json({ id, channel, seconds: LIVE / 1000 });
 });
 
 otp.post('/check', async (req, res) => {
@@ -125,7 +139,7 @@ function widget() {
       try {
         const r = await ask('send', { identifier, channel });
         id = r.id; latest = id;
-        $('.to').textContent = `We sent a 6-digit code to ${mail ? identifier : `+${String(identifier).replace(/^\+/, '')} on WhatsApp`}.`;
+        $('.to').textContent = `We sent a 6-digit code to ${mail ? identifier : `+${String(identifier).replace(/^\+/, '')}${r.channel === 'whatsapp' ? ' on WhatsApp' : ''}`}.`;
       } catch (err) { $('.to').textContent = 'The code was not sent.'; say(err.message); if (err.code !== 'RESEND_TOO_SOON') count(0); }
     };
     const check = async () => {
@@ -137,7 +151,8 @@ function widget() {
     };
     $('form').addEventListener('submit', (e) => { e.preventDefault(); check(); });
     $('input').addEventListener('input', (e) => { e.target.value = e.target.value.replace(/\D/g, '').slice(0, 6); if (e.target.value.length === 6) check(); });
-    $('.close').addEventListener('click', () => close());
+    // The website presses this itself when it is about to open the window again for another address: that is not somebody giving up.
+    $('.close').addEventListener('click', (e) => { if (e.isTrusted) close(); else end(() => {}); });
     $('.again').addEventListener('click', send);
     $('.link')?.addEventListener('click', () => say('Close this window and choose email in the form.'));
     root.addEventListener('keydown', (e) => {

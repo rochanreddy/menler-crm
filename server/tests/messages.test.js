@@ -22,7 +22,7 @@ globalThis.fetch = async (url, init = {}) => {
   const u = String(url);
   if (u.startsWith('http://127.0.0.1')) return real(url, init);
   if (u.includes('/oauth/token')) return Response.json({ access_token: 'z', expires_in: 3600 });
-  const via = u.includes('/participants') ? 'attendance' : u.includes('message_templates') ? 'library' : u.includes('field_data') ? 'form' : u.includes('graph.facebook') ? 'whatsapp' : u.includes('api.zoom.us') ? 'zoom' : 'email';
+  const via = u.includes('/participants') ? 'attendance' : u.includes('message_templates') ? 'library' : u.includes('field_data') ? 'form' : u.includes('graph.facebook') ? 'whatsapp' : u.includes('api.zoom.us') ? 'zoom' : u.includes('msg91') ? 'sms' : 'email';
   const body = init.body ? JSON.parse(init.body) : null;
   out.push({ via, url: u, body });
   const r = reply[via]?.(body, u);
@@ -63,7 +63,7 @@ before(async () => {
 });
 beforeEach(async () => {
   out = []; reply = {};
-  await Promise.all([M.Activity, Campaign, CampaignPerson, Journey, JourneyRun, JourneyStep, Lead, Message, Notification, Otp, Template, View, M.Config, M.Task].map((m) => m.deleteMany()));
+  await Promise.all([M.Activity, Campaign, CampaignPerson, Journey, JourneyRun, JourneyStep, Lead, Message, Notification, Otp, Template, View, M.Config, M.Task, M.Visitor].map((m) => m.deleteMany()));
   dropSettingsCache();
 });
 after(async () => {
@@ -325,6 +325,60 @@ test('a code is sent, checked and proved, and guessing is stopped', async () => 
   const w = await call('GET', '/otp/widget.js', null, '');
   assert.match(w.headers.get('content-type'), /javascript/);
   assert.doesNotThrow(() => new Function(w.data)); // eslint-disable-line no-new-func
+});
+
+test('codes go by text in India, on WhatsApp elsewhere or when the text is refused', async () => {
+  Object.assign(process.env, { MSG91_AUTH_KEY: 'k', MSG91_OTP_TEMPLATE: 'tpl' });
+  try {
+    const s = await otp('send', { identifier: '919811122233', channel: 'sms' });
+    assert.deepEqual([s.status, s.data.channel, sent('whatsapp').length], [200, 'sms', 0]);
+    const { template_id: id, recipients: [to] } = sent('sms')[0].body;
+    assert.deepEqual([id, to.mobiles, /^\d{6}$/.test(to.OTP)], ['tpl', '919811122233', true]);
+    const ok = await otp('check', { id: s.data.id, code: to.OTP });
+    assert.equal((await otp('confirm', { token: ok.data.token })).data.channel, 'sms');
+    assert.equal((await otp('send', { identifier: '14155550123' })).data.channel, 'whatsapp');
+    reply.sms = () => ({ body: { type: 'error', message: 'no balance' } }); // refused, though it answers 200
+    const r = await otp('send', { identifier: '919811122244' });
+    assert.deepEqual([r.status, r.data.channel], [200, 'whatsapp']);
+  } finally { delete process.env.MSG91_AUTH_KEY; delete process.env.MSG91_OTP_TEMPLATE; }
+});
+
+/* ── The website ────────────────────────────────────────────────────────── */
+
+test('pages opened on the website show on the lead whose form came from that browser', async () => {
+  const id = 'browser-0123456789';
+  const hit = (body, headers = SITE) => call('POST', '/track', body, '', headers);
+  assert.equal((await hit({ id, path: '/generalist', title: 'Generalist', utm_source: 'facebook' })).status, 204);
+  await quiet(() => M.Visitor.findById(id));
+  await hit({ id, path: '/resources', utm_source: 'late' });
+  await quiet(async () => (await M.Visitor.findById(id)).views === 2);
+  await hit({ id, path: '/generalist', read: true });
+  await quiet(async () => (await M.Visitor.findById(id)).pages[0].read);
+  await hit({ id: 'other-site-01234567', path: '/x' }, { Origin: 'https://evil.test' });
+  await hit({ id: 'x', path: '/x' }); await hit({ id: 'admin-page-01234567', path: '/admin' }); await hit({ id: { $ne: 1 }, path: '/x' });
+  await new Promise((r) => { setTimeout(r, 150); });
+  assert.equal(await M.Visitor.countDocuments(), 1);
+  const lead = await person({ registrations: [{ ref: 'r1', at: new Date(), label: 'Apply Now', visitor: id }] });
+  const { visits } = (await call('GET', `/leads/${lead._id}`)).data;
+  assert.deepEqual([visits.views, visits.first.page, visits.first.utm_source, visits.pages.find((p) => p.path === '/generalist').read], [2, '/generalist', 'facebook', true]);
+  assert.equal((await call('GET', `/leads/${(await person())._id}`)).data.visits, null);
+  const js = (await call('GET', '/track/visit.js', null, '')).data;
+  assert.doesNotThrow(() => new Function(js)); // eslint-disable-line no-new-func
+});
+
+test('the website’s forms are listed with what answers each, and one can be started from there', async () => {
+  const at = new Date();
+  await person({ registrations: [{ ref: 'a', at, label: 'Brochure: AI FDE' }, { ref: 'b', at, label: 'Apply Now' }] });
+  await person({ registrations: [{ ref: 'c', at, label: ' Apply Now ' }, { ref: 'd', at: new Date(Date.now() - 200 * 24 * H), label: 'Old form' }] });
+  const on = (name, label, labelHas = false) => Journey.create({ name, nodes: [{ id: 't', type: 'trigger', data: { type: 'signup', label, labelHas } }], edges: [] });
+  await on('Applied', 'apply', true); await on('Old brochure', 'Brochure: Engineering');
+  const { forms, idle } = (await call('GET', '/journeys/forms')).data;
+  assert.deepEqual(forms.map((f) => [f.label, f.n, f.journeys.map((j) => j.name)]), [['Apply Now', 2, ['Applied']], ['Brochure: AI FDE', 1, []]]);
+  assert.deepEqual(idle.map((j) => j.name), ['Old brochure']);
+  const made = await call('POST', '/journeys', { form: 'Brochure: AI FDE' });
+  assert.deepEqual([made.status, made.data.journey.status, made.data.journey.nodes[0].data.label], [201, 'draft', 'Brochure: AI FDE']);
+  assert.equal((await call('GET', '/journeys/forms')).data.forms[1].journeys.length, 1);
+  assert.equal((await call('GET', '/journeys/forms', null, riya)).status, 403);
 });
 
 /* ── Fields, filters, files ─────────────────────────────────────────────── */

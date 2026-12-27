@@ -35,6 +35,7 @@ const registrationSchema = new Schema({
   utm_campaign: String,
   utm_content: String,
   reportUrl: String,
+  visitor: String, // the browser it came from, which is how the pages they looked at are found
   checkout: Boolean,
   verified: Boolean,
   answers: { type: Schema.Types.Mixed, default: {} },
@@ -378,6 +379,19 @@ otpSchema.index({ to: 1, at: -1 });
 otpSchema.index({ ip: 1, at: -1 });
 otpSchema.index({ at: 1 }, { expireAfterSeconds: 86400 });
 
+// One browser on our website, and the pages it opened. Nobody is named here: it
+// belongs to a lead only once a form sent from that browser says so.
+const visitorSchema = new Schema({
+  _id: String,
+  site: String,
+  firstAt: { type: Date, default: Date.now },
+  lastAt: { type: Date, default: Date.now },
+  views: { type: Number, default: 0 },
+  from: { type: Schema.Types.Mixed, default: {} }, // the first page: { page, referrer, utm_source, utm_medium, utm_campaign, ad }
+  pages: { type: [{ _id: false, at: Date, path: String, title: String, read: Boolean }], default: [] }, // the latest ones
+}, { collection: 'crm_visitors' });
+visitorSchema.index({ lastAt: 1 }, { expireAfterSeconds: 90 * 86400 });
+
 // Singletons: settings, and the website sync's place marker.
 const configSchema = new Schema({ _id: String, value: Schema.Types.Mixed }, { collection: 'crm_config', minimize: false });
 
@@ -400,6 +414,7 @@ export const Template = model('Template', templateSchema);
 export const Campaign = model('Campaign', campaignSchema);
 export const CampaignPerson = model('CampaignPerson', campaignPersonSchema);
 export const Otp = model('Otp', otpSchema);
+export const Visitor = model('Visitor', visitorSchema);
 export const Config = model('Config', configSchema);
 
 export const audit = (user, action, detail = '') => Audit.create({ user: user?._id || null, action, detail });

@@ -128,6 +128,9 @@ export async function bringSetup(setup, user, cleanFields) {
 const box = (id, type, x, y, data) => ({ id, type, x, y, data });
 const join = (from, port, ...to) => to.map((t) => ({ from, port, to: t }));
 
+// The website renamed these after the journeys were made, so in Amplifeed they wait for a form that no longer exists.
+const RENAMED = { 'Brochure: Engineering': 'Brochure: AI FDE' };
+
 /** One of theirs with a single email: "when this form is sent, send this email". */
 async function oneEmail(j) {
   const config = (type) => (j.nodes || []).find((n) => n.data?.nodeType === type)?.data?.config;
@@ -136,7 +139,7 @@ async function oneEmail(j) {
   const t = mail && await Template.findOne({ channel: 'email', oldId: str(mail.template_id, 60) }).lean();
   if (!t) return { why: 'its email is not in the library here. Bring in the emails first' };
   let trigger;
-  if (when?.field === 'cta_label' && when.value) trigger = { type: 'signup', campaign: '', label: str(when.value, 160), labelHas: when.operator === 'contains' };
+  if (when?.field === 'cta_label' && when.value) trigger = { type: 'signup', campaign: '', label: RENAMED[str(when.value, 160)] || str(when.value, 160), labelHas: when.operator === 'contains' };
   else if (when?.field === 'amount' && Number(when.value) > 0) trigger = { type: 'paid', program: '', amount: Number(when.value) };
   else return { why: 'what starts it is not something we have' };
   // Words typed into the email there. Those that come from the lead are filled in by our own names.

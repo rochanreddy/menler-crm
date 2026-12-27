@@ -447,6 +447,11 @@ tr:last-child td { border-bottom: 0; }
 .jl-bar .filter-search { flex: 1 1 180px; max-width: 280px; margin-right: auto; }
 .jl td small { display: block; }
 .jl .name { max-width: 420px; }
+.wf td { vertical-align: top; }
+.wf td strong { font-weight: 600; overflow-wrap: anywhere; }
+.wf td small { display: block; overflow-wrap: anywhere; }
+.wf .name, .plain .name { white-space: normal; }
+.wf-j { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 2px 0; }
 .jl-acts { text-align: right; white-space: nowrap; }
 .jl-start { display: grid; gap: 10px; }
 .jl-start button { display: flex; gap: 14px; align-items: center; padding: 14px; text-align: left; background: var(--card); border: 1px solid var(--line-strong); border-radius: 12px; }
@@ -748,6 +753,7 @@ tr:last-child td { border-bottom: 0; }
   .auto-when { text-align: left; }
   .jl th:nth-child(4), .jl td:nth-child(4), .jl th:nth-child(5), .jl td:nth-child(5), .jl-acts .btn { display: none; }
   .jl .name { white-space: normal; }
+  .wf th:nth-child(3), .wf td:nth-child(3) { display: none; }
   .jl-bar .filter-search { order: 3; flex-basis: 100%; }
   /* The canvas fills the screen above the menu; a step's settings come up over it. */
   .page:has(> .jb) { padding: 0; }

@@ -51,7 +51,9 @@ A canvas of boxes: a trigger (someone registers, pays, moves stage…), then Zoo
 - **Templates** (`templates.js`): WhatsApp ones are read from Meta, emails are kept here.
 - **Own fields** (Settings): extra fields on a lead, usable in filters, conditions and messages.
 - **Moving from Amplifeed** (Settings, Import; `amplifeed.js`): takes the saved journeys, templates, fields and filters. Journeys arrive as drafts. Never commit those files here.
-- **Codes for website forms** (`routes/otp.js`): off until an Authentication template is set. The websites do not use it yet.
+- **Codes for website forms** (`routes/otp.js`): by text through MSG91 in India, on WhatsApp elsewhere, by email for an email address. Each is off until its keys are set.
+- **Website forms** (Automations): every form people used in the last 90 days and the journey that answers it. A form with a new name shows as answered by nothing.
+- **Page visits** (`routes/track.js`): a script on the website notes the pages a browser opens, with no name or address. They show on a lead once a form from that browser carries `visitor_id`. Kept 90 days.
 
 Everything that sends:
 

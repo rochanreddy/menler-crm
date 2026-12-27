@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { Activity, CampaignPerson, Lead, Message, Task, User, audit, notify } from '../lib/models.js';
+import { Activity, CampaignPerson, Lead, Message, Task, User, Visitor, audit, notify } from '../lib/models.js';
 import { canSeeContact, leadScope, maskContact, requireRole, requireUser, teamIds } from '../lib/auth.js';
 import { ORIGINS, cityKey, leadFilter } from '../lib/filters.js';
 import { applyStage, assignLeads, findDuplicate, finishTasks, log, markContacted, refreshFollowUp, scoreOf, scoreParts, setConsent, setContact, setTotals } from '../lib/leads.js';
@@ -241,12 +241,17 @@ leads.post('/:id/restore', requireRole('admin'), async (req, res) => {
 
 async function detail(req, lead) {
   const settings = await getSettings();
-  const [activities, tasks] = await Promise.all([
+  const browsers = [...new Set((lead.registrations || []).map((r) => r.visitor).filter(Boolean))];
+  const [visits, activities, tasks] = await Promise.all([
+    browsers.length ? Visitor.find({ _id: { $in: browsers } }).sort({ firstAt: 1 }).lean() : [],
     Activity.find({ lead: lead._id }).sort({ at: -1, _id: -1 }).limit(200).lean(),
     Task.find({ lead: lead._id, doneAt: null }).sort({ dueAt: 1 }).lean(),
   ]);
   const out = lead.toObject ? lead.toObject() : lead;
-  return { lead: maskContact({ ...out, scoreParts: scoreParts(out, settings) }, req.user, settings), activities, tasks };
+  return { lead: maskContact({ ...out, scoreParts: scoreParts(out, settings) }, req.user, settings), activities, tasks, visits: visits.length ? {
+    views: visits.reduce((n, v) => n + v.views, 0), first: { at: visits[0].firstAt, ...visits[0].from },
+    pages: visits.flatMap((v) => v.pages).sort((a, b) => b.at - a.at).slice(0, 30),
+  } : null };
 }
 
 leads.get('/:id', async (req, res) => res.json(await detail(req, await ownLead(req))));

@@ -485,6 +485,13 @@ export default function LeadPanel({ id, queue, onClose, onOpen }) {
             </details>
           )}
 
+          {data.visits && (
+            <details className="fold"><summary>{data.visits.views} page{data.visits.views === 1 ? '' : 's'} opened on the website</summary>
+              <p className="muted">First came on {fmtWhen(data.visits.first.at)} to {data.visits.first.page}{data.visits.first.utm_source || data.visits.first.ad ? `, from ${data.visits.first.utm_source || `${data.visits.first.ad} ads`}` : ''}.</p>
+              <ul className="plain">{data.visits.pages.map((p) => <li key={`${p.at}${p.path}`}><span>{p.title || p.path}<small>{p.path} · {fmtWhen(p.at)}</small></span>{p.read && <b>Read</b>}</li>)}</ul>
+            </details>
+          )}
+
           <form className="note-box" onSubmit={(e) => { e.preventDefault(); if (note.trim()) change(() => api.post(`/leads/${id}/note`, { text: note }), 'Note added').then((r) => r && setNote('')); }}>
             <textarea rows={2} placeholder="Write a note" aria-label="Write a note" value={note} onChange={(e) => setNote(e.target.value)} />
             <button type="submit" className="btn" disabled={busy || !note.trim()}>Add note</button>

@@ -10,7 +10,7 @@ const ABANDONED = 20 * 60_000; // an unpaid checkout is "not finished" after thi
 const LEASE = 5 * 60_000;
 
 // Never copied into the CRM: spent one-time codes, the spam trap, file paths.
-const PRIVATE = /^(otp|hp_field|pdf$|resource_pdf|items$|order_id$|leadId$|password|token)/i;
+const PRIVATE = /^(otp|hp_field|pdf$|visitor_id$|resource_pdf|items$|order_id$|leadId$|password|token)/i;
 
 // Some campaign pages do not send their name, but the page address has it.
 const campaignFromPage = (page) => /\/campaign\/([\w-]+)/.exec(String(page || ''))?.[1] || '';
@@ -45,6 +45,7 @@ export function fromWebsiteLead(doc) {
     utm_campaign: str(doc.utm_campaign, 160),
     utm_content: str(doc.utm_content, 160),
     reportUrl: str(doc.report_url, 400),
+    visitor: str(extra.visitor_id, 60),
     checkout: !!doc.checkout_completed,
     verified: !!doc.verified,
     optIn: doc.communication_optin !== false,

@@ -12,6 +12,7 @@ export const connected = () => {
     email: !!mailVia(),
     bulkEmail: !!bulkVia(),
     whatsapp,
+    sms: !!(env('MSG91_AUTH_KEY') && env('MSG91_OTP_TEMPLATE')),
     replies: whatsapp && !!(env('META_APP_SECRET') && env('META_VERIFY_TOKEN')),
     templates: !!(env('WHATSAPP_TOKEN') && env('WHATSAPP_ACCOUNT_ID')),
     leadForms: !!(env('META_PAGE_TOKEN') && env('META_APP_SECRET') && env('META_VERIFY_TOKEN')),
@@ -70,6 +71,17 @@ export async function sendEmail({ to, subject, html, text, unsubscribe, bulk = f
     return r.id || '';
   }
   throw problem(bulk ? 'Email for campaigns is not connected' : 'Email is not connected');
+}
+
+/* ── SMS, for codes only ────────────────────────────────────────────────── */
+
+/** A code by text, through MSG91. The template is one approved for us (DLT), with one blank. */
+export async function sendSmsCode({ to, code }) {
+  if (!connected().sms) throw problem('SMS is not connected');
+  const r = await ask('https://control.msg91.com/api/v5/flow', { authkey: env('MSG91_AUTH_KEY') }, { template_id: env('MSG91_OTP_TEMPLATE'), short_url: '0', recipients: [{ mobiles: to, [env('MSG91_OTP_BLANK') || 'OTP']: code }] });
+  // A refusal can come back as an ordinary answer that says "error" inside.
+  if (r.type && r.type !== 'success') throw problem(String(r.message || 'MSG91 refused it').slice(0, 200));
+  return String(r.message || '');
 }
 
 /* ── WhatsApp ───────────────────────────────────────────────────────────── */

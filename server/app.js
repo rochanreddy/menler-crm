@@ -15,6 +15,7 @@ import { journeys, unsubscribe } from './routes/journeys.js';
 import { messages, templates } from './routes/messages.js';
 import { campaigns } from './routes/campaigns.js';
 import { otp } from './routes/otp.js';
+import { track } from './routes/track.js';
 import { webhooks } from './routes/webhooks.js';
 
 const DIST = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'client', 'dist');
@@ -36,8 +37,9 @@ export function createApp() {
   app.use(compression());
 
   // Before the rest: our websites call the first from their own addresses, and Meta's signature is over the raw body.
-  app.use(['/api/otp', '/api/webhooks'], (_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
+  app.use(['/api/otp', '/api/track', '/api/webhooks'], (_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
   app.use('/api/otp', otp);
+  app.use('/api/track', track);
   app.use('/api/webhooks', webhooks);
 
   const origins = new Set(`${process.env.CRM_APP_URL || ''},http://localhost:5175`.split(',').map((s) => s.trim().replace(/\/+$/, '')).filter(Boolean));

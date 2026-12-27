@@ -3,10 +3,10 @@ import { Config, Journey, JourneyRun, JourneyStep, Lead, audit } from '../lib/mo
 import { requireRole, requireUser } from '../lib/auth.js';
 import { connected } from '../lib/channels.js';
 import { log, setConsent } from '../lib/leads.js';
-import { STARTERS, TYPES, compose, deliver, eventKey, hydrate, moveWaits, portsOf, problems, triggerOf, tryOut, validSignature, valuesFor } from '../lib/journeys.js';
+import { STARTERS, TYPES, compose, deliver, eventKey, formMatch, hydrate, moveWaits, portsOf, problems, triggerOf, tryOut, validSignature, valuesFor } from '../lib/journeys.js';
 import { readAttendance } from '../lib/attendance.js';
 import { getSettings } from '../lib/settings.js';
-import { fail, isId, str, toDate } from '../lib/util.js';
+import { DAY, fail, isId, str, toDate } from '../lib/util.js';
 import { cleanAction } from './automations.js';
 
 export const journeys = Router();
@@ -121,9 +121,39 @@ journeys.get('/options', async (_req, res) => {
   res.json({ campaigns, programs, forms, connected: connected() });
 });
 
+/** Every form and button on the website people have used, and which journeys answer it. */
+journeys.get('/forms', async (_req, res) => {
+  const since = new Date(Date.now() - 90 * DAY);
+  const [rows, all] = await Promise.all([
+    Lead.aggregate([
+      { $match: { deletedAt: null, 'registrations.at': { $gte: since } } }, { $unwind: '$registrations' }, { $match: { 'registrations.at': { $gte: since } } },
+      { $group: { _id: { $trim: { input: { $ifNull: ['$registrations.label', ''] } } }, n: { $sum: 1 }, last: { $max: '$registrations.at' }, campaign: { $last: '$registrations.campaign' }, page: { $last: '$registrations.page' } } },
+      { $match: { _id: { $ne: '' } } }, { $sort: { n: -1, last: -1 } }, { $limit: 300 },
+    ]),
+    Journey.find().select('name status live nodes published').lean(),
+  ]);
+  // What is running is what was published, not what is on the canvas now.
+  const waiting = all.map((j) => ({ _id: j._id, name: j.name, status: j.status, live: j.live, on: triggerOf(j.status === 'active' ? j.published : j)?.data })).filter((j) => j.on?.type === 'signup' && j.on.label);
+  const used = new Set();
+  const forms = rows.map((r) => {
+    const mine = waiting.filter((j) => formMatch(j.on).test(r._id));
+    mine.forEach((j) => used.add(String(j._id)));
+    return { label: r._id, n: r.n, last: r.last, campaign: r.campaign || '', page: r.page || '', journeys: mine.map(({ on, ...j }) => j) };
+  });
+  res.json({ forms, idle: waiting.filter((j) => !used.has(String(j._id))).map(({ on, ...j }) => ({ ...j, label: on.label })) });
+});
+
+/** An email to whoever sends this form, ready to be written. */
+const forForm = (label) => ({
+  name: label, event: {}, options: {},
+  nodes: [{ id: 't', type: 'trigger', x: 260, y: 0, data: { type: 'signup', label } }, { id: 'e1', type: 'email', x: 260, y: 180, data: { subject: '', text: 'Hi {first_name},\n\n', button: '', url: '' } }],
+  edges: [{ from: 't', port: 'next', to: 'e1' }],
+});
+
 journeys.post('/', async (req, res) => {
+  const form = str(req.body?.form, 160);
   const from = isId(req.body?.copy) ? await Journey.findById(req.body.copy).lean() : null;
-  const start = from ? { ...from, name: `${from.name} copy`.slice(0, 80) } : STARTERS[Object.hasOwn(STARTERS, req.body?.starter) ? req.body.starter : 'blank']();
+  const start = from ? { ...from, name: `${from.name} copy`.slice(0, 80) } : form ? forForm(form) : STARTERS[Object.hasOwn(STARTERS, req.body?.starter) ? req.body.starter : 'blank']();
   const j = await Journey.create({ ...(await clean(start, await getSettings())), createdBy: req.user._id });
   await audit(req.user, 'Made a journey', j.name);
   res.status(201).json({ journey: await show(j) });
