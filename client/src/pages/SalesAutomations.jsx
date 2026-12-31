@@ -197,6 +197,8 @@ export default function SalesAutomations() {
   const [gone, setGone] = useState(null);
   const [busy, save] = useSave();
   const flip = async (a) => { if (await save(() => api.post(`/automations/${a._id}/on`, { on: !a.on }), a.on ? `“${a.name}” is off` : `“${a.name}” is on, for new leads from now`)) reload(); };
+  // The copy opens straight away, switched off, to be changed for its new purpose.
+  const copy = async (a) => { const r = await save(() => api.post('/automations', { ...a, name: `${a.name.slice(0, 75)} copy` }), 'Copied. The copy is off until you switch it on'); if (r) { reload(); setEdit(r.automation); } };
   const rows = data?.automations || [];
   return (
     <>
@@ -212,6 +214,7 @@ export default function SalesAutomations() {
               <div className="auto-head">
                 <button type="button" role="switch" aria-checked={a.on} aria-label={`${a.name}: ${a.on ? 'on' : 'off'}`} className="switch" disabled={busy} onClick={() => flip(a)}><i /></button>
                 <h2>{a.name}</h2>
+                <Btn busy={busy} onClick={() => copy(a)}>Copy</Btn>
                 <IconBtn icon="edit" size={16} label={`Change ${a.name}`} onClick={() => setEdit(a)} />
                 <IconBtn icon="trash" size={16} label={`Delete ${a.name}`} onClick={() => setGone(a)} />
               </div>

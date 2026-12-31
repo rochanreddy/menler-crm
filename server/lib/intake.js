@@ -137,7 +137,7 @@ export function addRegistration(batch, rec, { channel }) {
   const row = {
     ref: rec.ref, at: rec.at, source: rec.source, campaign: rec.campaign, label: rec.label, program, page: rec.page,
     utm_source: rec.utm_source, utm_medium: rec.utm_medium, utm_campaign: rec.utm_campaign, utm_content: rec.utm_content,
-    reportUrl: rec.reportUrl, visitor: rec.visitor || '', checkout: !!rec.checkout, verified: !!rec.verified, answers: rec.answers || {},
+    reportUrl: rec.reportUrl, file: rec.file || '', resource: rec.resource || '', visitor: rec.visitor || '', checkout: !!rec.checkout, verified: !!rec.verified, answers: rec.answers || {},
   };
   // A second number on a later sign-up is worth keeping: it may be the one that gets answered.
   if (phoneKey(rec.phone) && phoneKey(rec.phone) !== lead.phoneKey) row.answers.other_phone = rec.phone;
@@ -174,6 +174,12 @@ export function addPayment(batch, order, { live }) {
   Object.assign(row, {
     program: order.program, course, status: order.status, amount: order.amount, refunded: order.refunded, dealPrice: order.dealPrice, at: order.at,
   });
+  // The website may send again (from the admin): each sending is noted once.
+  for (const s of order.sent || []) {
+    if (row.sent.some((x) => x.what === s.what && +x.at === +s.at)) continue;
+    row.sent.push(s);
+    batch.note(lead, 'auto', `The website emailed: ${s.what}`, s.at, { orderId: order.orderId });
+  }
   const paidFor = new Set(lead.payments.filter((p) => p.status === 'PAID').map((p) => p.program));
   const missed = lead.payments.filter((p) => p.status !== 'PAID' && !paidFor.has(p.program)).map((p) => p.at);
   lead.paymentFailedAt = missed.length ? new Date(Math.max(...missed)) : null;

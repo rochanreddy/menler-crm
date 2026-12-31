@@ -3,7 +3,7 @@ import { Config, Journey, JourneyRun, JourneyStep, Lead, audit } from '../lib/mo
 import { requireRole, requireUser } from '../lib/auth.js';
 import { connected } from '../lib/channels.js';
 import { log, setConsent } from '../lib/leads.js';
-import { STARTERS, TYPES, compose, deliver, eventKey, formMatch, hydrate, moveWaits, portsOf, problems, triggerOf, tryOut, validSignature, valuesFor } from '../lib/journeys.js';
+import { STARTERS, TYPES, compose, deliver, eventKey, formMatch, hydrate, moveWaits, portsOf, problems, sampleFile, triggerOf, tryOut, validSignature, valuesFor } from '../lib/journeys.js';
 import { readAttendance } from '../lib/attendance.js';
 import { getSettings } from '../lib/settings.js';
 import { DAY, fail, isId, str, toDate } from '../lib/util.js';
@@ -121,26 +121,30 @@ journeys.get('/options', async (_req, res) => {
   res.json({ campaigns, programs, forms, connected: connected() });
 });
 
+// menler.in thanks these people itself (its applicationEmail.js): the apply forms.
+const SITE_ANSWERS = /^(apply\b|express interest|book a call|join menler)/i;
 /** Every form and button on the website people have used, and which journeys answer it. */
 journeys.get('/forms', async (_req, res) => {
   const since = new Date(Date.now() - 90 * DAY);
   const [rows, all] = await Promise.all([
     Lead.aggregate([
       { $match: { deletedAt: null, 'registrations.at': { $gte: since } } }, { $unwind: '$registrations' }, { $match: { 'registrations.at': { $gte: since } } },
-      { $group: { _id: { $trim: { input: { $ifNull: ['$registrations.label', ''] } } }, n: { $sum: 1 }, last: { $max: '$registrations.at' }, campaign: { $last: '$registrations.campaign' }, page: { $last: '$registrations.page' } } },
+      { $group: { _id: { $trim: { input: { $ifNull: ['$registrations.label', ''] } } }, n: { $sum: 1 }, last: { $max: '$registrations.at' }, campaign: { $last: '$registrations.campaign' }, page: { $last: '$registrations.page' }, file: { $max: '$registrations.file' } } },
       { $match: { _id: { $ne: '' } } }, { $sort: { n: -1, last: -1 } }, { $limit: 300 },
     ]),
     Journey.find().select('name status live nodes published').lean(),
   ]);
   // What is running is what was published, not what is on the canvas now.
-  const waiting = all.map((j) => ({ _id: j._id, name: j.name, status: j.status, live: j.live, on: triggerOf(j.status === 'active' ? j.published : j)?.data })).filter((j) => j.on?.type === 'signup' && j.on.label);
+  const waiting = all.map((j) => ({ _id: j._id, name: j.name, status: j.status, live: j.live, on: triggerOf(j.status === 'active' ? j.published : j)?.data })).filter((j) => j.on?.type === 'download' || (j.on?.type === 'signup' && j.on.label));
   const used = new Set();
   const forms = rows.map((r) => {
-    const mine = waiting.filter((j) => formMatch(j.on).test(r._id));
+    const named = waiting.filter((j) => j.on.type === 'signup' && formMatch(j.on).test(r._id));
+    // The one for every free PDF stands back only for a journey that is really running.
+    const mine = named.concat(r.file && !named.some((j) => j.status === 'active' && j.live) ? waiting.filter((j) => j.on.type === 'download') : []);
     mine.forEach((j) => used.add(String(j._id)));
-    return { label: r._id, n: r.n, last: r.last, campaign: r.campaign || '', page: r.page || '', journeys: mine.map(({ on, ...j }) => j) };
+    return { label: r._id, n: r.n, last: r.last, campaign: r.campaign || '', page: r.page || '', ready: r.file ? 'download' : /aptitude report/i.test(r._id) ? 'report' : /newsletter/i.test(r._id) ? 'newsletter' : '', site: SITE_ANSWERS.test(r._id), journeys: mine.map(({ on, ...j }) => j) };
   });
-  res.json({ forms, idle: waiting.filter((j) => !used.has(String(j._id))).map(({ on, ...j }) => ({ ...j, label: on.label })) });
+  res.json({ forms, idle: waiting.filter((j) => j.on.type === 'signup' && !used.has(String(j._id))).map(({ on, ...j }) => ({ ...j, label: on.label })) });
 });
 
 /** An email to whoever sends this form, ready to be written. */
@@ -176,16 +180,17 @@ const stopAll = async (j, text, match = {}) => {
   await JourneyStep.updateMany({ journey: j._id, status: 'waiting', ...match }, { $set: { status: 'stopped', text, at: new Date() } });
 };
 
+const eventGone = (g) => {
+  if (g.event?.startsAt && new Date(g.event.startsAt) < new Date() && g.nodes.some((n) => n.type === 'wait' && n.data.mode === 'before')) throw fail(400, 'The event date has already gone. Change it under Event, then publish.');
+};
+const finished = (found) => { if (found.length) throw fail(400, found.length === 1 ? found[0].text : `${found.length} things to finish first. ${found[0].text}`, { problems: found }); };
+
 journeys.post('/:id/publish', async (req, res) => {
   const j = await one(req);
   const live = req.body?.live === true;
   const full = await hydrate(plain(j));
-  const found = problems(full, await getSettings(), live);
-  if (found.length) throw fail(400, found.length === 1 ? found[0].text : `${found.length} things to finish first. ${found[0].text}`, { problems: found });
-  if (j.event?.startsAt && new Date(j.event.startsAt) < new Date()) {
-    const waits = j.nodes.some((n) => n.type === 'wait' && n.data.mode === 'before');
-    if (waits) throw fail(400, 'The event date has already gone. Change it under Event.');
-  }
+  finished(problems(full, await getSettings(), live));
+  eventGone(j);
   const start = (g) => JSON.stringify(g ? triggerOf(g)?.data : null);
   const fresh = j.status !== 'active' || j.live !== live || start(j.published) !== start(j);
   j.published = JSON.parse(JSON.stringify({ nodes: full.nodes, edges: j.edges, event: j.event, options: j.options }));
@@ -200,9 +205,27 @@ journeys.post('/:id/publish', async (req, res) => {
   res.json({ journey: await show(j) });
 });
 
-journeys.post('/:id/pause', async (req, res) => {
+/**
+ * The switch. On runs what was last published, in the same mode, for what happens
+ * from now on: nobody who came while it was off is caught up with. People who were
+ * part way through go on, but anything more than a day late is left out (work()).
+ */
+journeys.post('/:id/on', async (req, res) => {
   const j = await one(req);
-  if (j.status === 'active') { j.status = 'paused'; await j.save(); await audit(req.user, 'Paused a journey', j.name); }
+  const on = req.body?.on === true;
+  if (on && j.status !== 'active') {
+    if (!j.published) throw fail(400, 'Publish it once first, then you can switch it on and off.');
+    finished(problems(j.published, await getSettings(), j.live));
+    eventGone(j.published);
+    j.status = 'active';
+    j.startedAt = new Date();
+    await j.save();
+    await audit(req.user, j.live ? 'Switched on a journey, really sending' : 'Switched on a journey in test mode', j.name);
+  } else if (!on && j.status === 'active') {
+    j.status = 'paused';
+    await j.save();
+    await audit(req.user, 'Switched off a journey', j.name);
+  }
   res.json({ journey: await show(j) });
 });
 
@@ -232,7 +255,7 @@ journeys.post('/:id/send-test', async (req, res) => {
   if (node.data.mode === 'chat') throw fail(400, 'This one can only go to someone who has just written to you, so it cannot be tested here.');
   const to = str(req.body?.to, 200);
   const lead = { ...SAMPLE, name: req.user.name, phone: to, email: to, campaigns: [triggerOf(j)?.data.campaign].filter(Boolean) };
-  const m = compose(node, lead, valuesFor(lead, j.event, { link: j.event?.link || 'https://zoom.us/test', answer: 'their answer' }, await getSettings()));
+  const m = compose(node, lead, valuesFor(lead, j.event, { link: j.event?.link || 'https://zoom.us/test', answer: 'their answer', ...sampleFile(null) }, await getSettings()));
   if (m.error) throw fail(400, node.type === 'email' ? 'Type a valid email address.' : m.error);
   if (node.type === 'whatsapp' && !m.template) throw fail(400, 'Type the template name first.');
   try { await deliver(node, m, null); } catch (err) { throw fail(400, `It was not sent: ${err.message}`); }

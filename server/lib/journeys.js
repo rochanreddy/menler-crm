@@ -16,7 +16,7 @@ const ms = (d) => (d ? new Date(d).getTime() : 0);
 
 /* ── The boxes ──────────────────────────────────────────────────────────── */
 
-export const STARTS = ['signup', 'paid', 'new_lead', 'payment_unfinished', 'stage'];
+export const STARTS = ['signup', 'download', 'paid', 'new_lead', 'payment_unfinished', 'stage'];
 export const PORTS = {
   trigger: ['next'], zoom: ['ok', 'fail'], whatsapp: ['ok', 'fail'], email: ['ok', 'fail'], if: ['yes', 'no'],
   followup: ['next'], notify: ['next'], alert: ['next'], stage: ['next'], assign: ['next'], tag: ['next'], untag: ['next'], field: ['next'],
@@ -67,10 +67,10 @@ function tooLate(node, arrived, now, event) {
 
 /* ── Words ──────────────────────────────────────────────────────────────── */
 
-export const BLANKS = ['first_name', 'name', 'phone', 'email', 'event_name', 'event_date', 'event_time', 'event_clock', 'event_day', 'zoom_link', 'campaign', 'form', 'course', 'city', 'report_link', 'answer', 'unsubscribe'];
+export const BLANKS = ['first_name', 'name', 'phone', 'email', 'event_name', 'event_date', 'event_time', 'event_clock', 'event_day', 'zoom_link', 'campaign', 'form', 'course', 'city', 'report_link', 'resource', 'resource_link', 'answer', 'unsubscribe'];
 export const OWNER_BLANKS = ['owner_name', 'lead_link'];
 const TIMES = ['event_date', 'event_time', 'event_clock', 'event_day'];
-const NEEDED = ['zoom_link', 'event_name', ...TIMES, 'report_link']; // nothing sensible to say without them
+const NEEDED = ['zoom_link', 'event_name', ...TIMES, 'report_link', 'resource', 'resource_link']; // nothing sensible to say without them
 const BLANK = /\{\{(\d+)\}\}|\{(\w+)\}/g; // {{1}} as Meta writes them, {first_name} as we do
 export const blanksIn = (text) => [...String(text || '').matchAll(BLANK)].map((m) => m[1] || m[2]);
 
@@ -90,7 +90,7 @@ export function valuesFor(lead, event, run, settings) {
   const campaign = nice(run.campaign || lead.campaigns?.at(-1));
   return {
     ...Object.fromEntries((settings.fields || []).map((f) => [f.key, String(lead.custom?.[f.key] ?? '')])),
-    phone: lead.phone || '', email: lead.email || '', form: run.form || '', answer: run.answer || '', report_link: lead.reportUrl || '',
+    phone: lead.phone || '', email: lead.email || '', form: run.form || '', answer: run.answer || '', report_link: lead.reportUrl || '', resource: run.resource || '', resource_link: run.file || '',
     first_name: String(lead.name || '').trim().split(/\s+/)[0] || 'there', name: lead.name || 'there', city: lead.city || '',
     event_name: event?.title || campaign, event_date: at ? fmtDay.format(at) : '', event_time: at ? `${fmtTime.format(at)} IST` : '',
     event_clock: at ? fmtTime.format(at) : '', event_day: at ? india({ weekday: 'long' }).format(at) : '',
@@ -292,11 +292,17 @@ export function problems(j, settings, live = false) {
 
 /* ── Trying it out ──────────────────────────────────────────────────────── */
 
+/** The last free PDF this person took, or a pretend one, for trying a message out. */
+export const sampleFile = (lead) => {
+  const r = [...(lead?.registrations || [])].reverse().find((x) => x.file);
+  return { file: r?.file || 'https://menler.in/pdfs/Menler_AI_Kickstarter.pdf', resource: r?.resource || 'AI Kickstarter Curriculum' };
+};
+
 /** Walks one person through, on paper. Nothing is saved and nothing is sent. */
 export function tryOut(j, lead, settings, now = Date.now()) {
   const out = [];
   const seen = new Set();
-  const run = { link: '', campaign: triggerOf(j)?.data.campaign || '' };
+  const run = { link: '', campaign: triggerOf(j)?.data.campaign || '', ...(triggerOf(j)?.data.type === 'download' ? sampleFile(lead) : {}) };
   let queue = triggerOf(j) ? [{ node: triggerOf(j), at: now }] : [];
   while (queue.length && out.length < 200) {
     queue.sort((a, b) => a.at - b.at);
@@ -339,7 +345,7 @@ export function formMatch(t) {
 }
 
 /** People who have just done the thing that starts this journey. */
-async function begin(j, now) {
+async function begin(j, now, all = []) {
   const g = j.published;
   const trigger = triggerOf(g);
   const t = trigger.data;
@@ -347,29 +353,41 @@ async function begin(j, now) {
   const range = { $gte: new Date(from), $lte: new Date(now) };
   const inTime = (d) => ms(d) >= from && ms(d) <= now;
   const form = t.label ? formMatch(t) : null;
+  // A form with a journey of its own is answered by that one, so nobody gets two emails for one download.
+  const own = t.type !== 'download' ? [] : all.filter((o) => String(o._id) !== String(j._id) && (o.live || !j.live)).map((o) => triggerOf(o.published)?.data).filter((d) => d?.type === 'signup' && d.label).map(formMatch);
   const find = {
     signup: () => ({ registrations: { $elemMatch: { at: range, ...(t.campaign ? { campaign: t.campaign } : {}), ...(form ? { label: form } : {}) } } }),
+    download: () => ({ registrations: { $elemMatch: { at: range, file: { $gt: '' } } } }),
     paid: () => ({ payments: { $elemMatch: { at: range, status: 'PAID', ...(t.program ? { program: t.program } : {}), ...(t.amount ? { amount: t.amount } : {}) } } }),
     new_lead: () => ({ createdAt: range, channel: { $ne: 'import' } }),
   }[t.type] || (() => TRIGGERS[t.type].find(range, t));
   const leads = await Lead.find({ $and: [{ deletedAt: null }, find()] }).lean();
   if (!leads.length) return 0;
   const past = new Set((await JourneyRun.find({ journey: j._id, lead: { $in: leads.map((l) => l._id) } }).select('lead key').lean()).map((r) => `${r.lead}|${r.key}`));
+  const start = async (lead, what, k) => {
+    const key = `${j.live ? '' : 'test:'}${k}`;
+    if (past.has(`${lead._id}|${key}`)) return 0;
+    try {
+      const run = await JourneyRun.create({ journey: j._id, lead: lead._id, key, test: !j.live, campaign: what.campaign || t.campaign || '', form: what.form || '', file: what.file || '', resource: what.resource || '', at: new Date(now) });
+      await arrive(j, run, outOf(g, trigger.id, 'next'), now);
+      return 1;
+    } catch (err) { if (err.code !== 11000) throw err; return 0; }
+  };
   let n = 0;
   for (const lead of leads) {
     let what;
-    if (t.type === 'signup') what = lead.registrations.filter((r) => inTime(r.at) && (!t.campaign || r.campaign === t.campaign) && (!form || form.test(r.label || ''))).map((r) => ({ key: r.ref || ms(r.at), campaign: r.campaign, form: r.label })).at(-1);
-    else if (t.type === 'paid') what = lead.payments.filter((p) => p.status === 'PAID' && inTime(p.at) && (!t.program || p.program === t.program) && (!t.amount || p.amount === t.amount)).map((p) => ({ key: p.orderId, campaign: p.program })).at(-1);
+    const signUp = (r) => ({ key: r.ref || ms(r.at), campaign: r.campaign, form: r.label, file: r.file, resource: r.resource || r.label });
+    if (t.type === 'signup') what = lead.registrations.filter((r) => inTime(r.at) && (!t.campaign || r.campaign === t.campaign) && (!form || form.test(r.label || ''))).map(signUp).at(-1);
+    else if (t.type === 'download') {
+      // Several PDFs in one visit are several emails, but the same PDF is only ever sent once.
+      const files = lead.registrations.filter((r) => r.file && inTime(r.at) && !own.some((re) => re.test(r.label || '')));
+      for (const r of new Map(files.map((x) => [x.file, x])).values()) n += await start(lead, signUp(r), `file:${r.file}`);
+      continue;
+    } else if (t.type === 'paid') what = lead.payments.filter((p) => p.status === 'PAID' && inTime(p.at) && (!t.program || p.program === t.program) && (!t.amount || p.amount === t.amount)).map((p) => ({ key: p.orderId, campaign: p.program })).at(-1);
     else if (t.type === 'new_lead') what = { key: 'new' };
     else { const at = TRIGGERS[t.type].when(lead, t); if (inTime(at)) what = { key: at }; }
     if (!what) continue;
-    const key = `${j.live ? '' : 'test:'}${g.options?.repeat ? what.key : 'once'}`;
-    if (past.has(`${lead._id}|${key}`)) continue;
-    try {
-      const run = await JourneyRun.create({ journey: j._id, lead: lead._id, key, test: !j.live, campaign: what.campaign || t.campaign || '', form: what.form || '', at: new Date(now) });
-      await arrive(j, run, outOf(g, trigger.id, 'next'), now);
-      n += 1;
-    } catch (err) { if (err.code !== 11000) throw err; }
+    n += await start(lead, what, g.options?.repeat ? what.key : 'once');
   }
   return n;
 }
@@ -525,7 +543,7 @@ export async function runJourneys(now = Date.now()) {
     const ctx = { now, settings: await getSettings(), tell: bells.tell };
     // Who came is read first: a box that asks may be due in this same pass.
     for (const j of all) if (await readAttendance(j, eventKey(j.published), now).catch((err) => { errors.push(`${j.name}: ${err.message}`); return false; })) j.attendance = (await Journey.findById(j._id).select('attendance').lean())?.attendance;
-    for (const j of all) await begin(j, now).then((n) => { did += n; }).catch((err) => { console.error(`[journeys] ${j.name}:`, err.stack); errors.push(`${j.name}: ${err.message}`); });
+    for (const j of all) await begin(j, now, all).then((n) => { did += n; }).catch((err) => { console.error(`[journeys] ${j.name}:`, err.stack); errors.push(`${j.name}: ${err.message}`); });
     while (Date.now() - started < 90_000) {
       const due = await JourneyStep.find({ journey: { $in: all.map((j) => j._id) }, status: 'waiting', dueAt: { $lte: new Date(now) } }).sort({ dueAt: 1 }).limit(100).lean();
       if (!due.length) break;
@@ -593,6 +611,8 @@ export function startJourneys(everyMs = 20_000) {
 
 const box = (id, type, x, y, data) => ({ id, type, x, y, data });
 const join = (from, port, ...to) => to.map((t) => ({ from, port, to: t }));
+/** One trigger, one email. */
+const simple = (name, trigger, email, options = {}) => ({ name, event: {}, options, nodes: [box('t', 'trigger', 260, 0, trigger), box('e1', 'email', 260, 180, email)], edges: join('t', 'next', 'e1') });
 export const STARTERS = {
   webinar: () => ({
     name: 'Webinar registration', event: { title: '', startsAt: '', link: '' }, options: {},
@@ -639,5 +659,21 @@ export const STARTERS = {
     edges: [...join('t', 'next', 'w1'), ...join('w1', 'ok', 'r1'), ...['c0', 'c1', 'c2'].flatMap((p) => join('r1', p, 'w2')), ...join('r1', 'typed', 'n1'), ...join('r1', 'none', 'g0'),
       ...join('w2', 'ok', 'r2'), ...join('r2', 'c0', 'c0'), ...join('r2', 'c1', 'c1'), ...join('r2', 'c2', 'c2'), ...join('r2', 'typed', 'n1'), ...join('r2', 'none', 'n1')],
   }),
+  download: () => simple('Free PDF by email', { type: 'download' }, {
+    subject: 'Your PDF: {resource}', button: 'Open the PDF', url: '{resource_link}',
+    text: 'Hi {first_name},\n\nThank you for downloading {resource} from Menler. Here it is again, so you always have it in your inbox.\n\nIf you have a question about it, just reply to this email.\n\nTeam Menler',
+  }),
+  report: () => simple('Aptitude report', { type: 'signup', label: 'Aptitude report', labelHas: true }, {
+    subject: 'Your AI aptitude report is ready', button: 'See my report', url: '{report_link}',
+    text: 'Hi {first_name},\n\nThank you for taking the Menler AI aptitude test. Your report is ready. It shows where you are strong and what to learn next.\n\nWant help choosing where to start? Reply to this email and our team will guide you.\n\nTeam Menler',
+  }, { repeat: true }),
+  newsletter: () => simple('Newsletter welcome', { type: 'signup', label: 'newsletter', labelHas: true }, {
+    subject: 'Welcome to the Menler newsletter', button: 'See free resources', url: 'https://menler.in/resources',
+    text: 'Hi {first_name},\n\nYou are on the list. We will send you practical AI guides, new playbooks and news of our live sessions.\n\nUntil then, have a look at our free resources.\n\nTeam Menler',
+  }),
+  unpaid: () => simple('Payment not finished', { type: 'payment_unfinished' }, {
+    subject: 'Your Menler payment did not go through', button: '', url: '',
+    text: 'Hi {first_name},\n\nYou started a payment with us but it was not finished. If something went wrong, reply to this email and we will help you complete it.\n\nIf money left your account, tell us and we will check it straight away.\n\nTeam Menler',
+  }, { stopWhenPaid: true }),
   blank: () => ({ name: 'New journey', event: {}, options: {}, nodes: [box('t', 'trigger', 260, 0, { type: 'signup', campaign: '' })], edges: [] }),
 };

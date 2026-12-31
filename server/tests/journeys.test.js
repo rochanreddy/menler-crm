@@ -244,3 +244,68 @@ test('what people type is never run as code in an email', async () => {
   await runJourneys(Date.now() + 1000);
   assert.doesNotMatch(out.find((x) => x.via === 'email').body.html, /<img src=x/);
 });
+
+test('one journey emails every free PDF: once each, several in one visit, and not where a form has its own journey', async () => {
+  const file = (name) => ({ file: `https://menler.in/pdfs/${name}.pdf`, resource: name });
+  const reg = (label, extra = {}) => ({ ref: `f${n += 1}`, at: new Date(), label, ...extra });
+  const make = async (body, over) => {
+    const { journey: j } = (await call('POST', '/journeys', body)).data;
+    if (over) { Object.assign(j.nodes.find((x) => x.type === 'email').data, over); await call('PUT', `/journeys/${j._id}`, j); }
+    const r = await call('POST', `/journeys/${j._id}/publish`, { live: true });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+  };
+  await make({ starter: 'download' });
+  await make({ form: 'Download: Own' }, { subject: 'Own email', text: 'Hello' });
+  const lead = await signUp({ registrations: [reg('Download: A', file('A')), reg('Download: B', file('B')), reg('Download: A', file('A')), reg('Download: Own', file('Own')), reg('Apply Now')] });
+  await runJourneys(Date.now() + 1000);
+  await Lead.updateOne({ _id: lead._id }, { $push: { registrations: reg('Download: A', file('A')) } });
+  await runJourneys(Date.now() + 2000);
+  assert.deepEqual(out.map((x) => x.body.subject).sort(), ['Own email', 'Your PDF: A', 'Your PDF: B']);
+  assert.ok(out.find((x) => x.body.subject === 'Your PDF: A').body.html.includes('href="https://menler.in/pdfs/A.pdf"'));
+  const { forms } = (await call('GET', '/journeys/forms')).data;
+  const row = (l) => forms.find((f) => f.label === l);
+  assert.deepEqual([row('Download: A').journeys.map((j) => j.name), row('Download: Own').journeys.map((j) => j.name), row('Apply Now').site], [['Free PDF by email'], ['Download: Own'], true]);
+});
+
+test('every ready-made journey can be made and published', async () => {
+  for (const starter of ['download', 'report', 'newsletter', 'unpaid']) {
+    const { journey: j } = (await call('POST', '/journeys', { starter })).data;
+    const r = await call('POST', `/journeys/${j._id}/publish`, { live: true });
+    assert.equal(r.status, 200, `${starter}: ${JSON.stringify(r.data)}`);
+    assert.equal((await call('POST', `/journeys/${j._id}/try`, {})).data.steps.length, 2);
+  }
+});
+
+test('a journey can be switched off, kept, copied and switched on again', async () => {
+  const { journey: j } = (await call('POST', '/journeys', { starter: 'newsletter' })).data;
+  const no = await call('POST', `/journeys/${j._id}/on`, { on: true });
+  assert.equal(no.status, 400, 'nothing to run before it has been published once');
+  connect(true);
+  assert.equal((await call('POST', `/journeys/${j._id}/publish`, { live: true })).status, 200);
+  const off = (await call('POST', `/journeys/${j._id}/on`, { on: false })).data.journey;
+  assert.equal(off.status, 'paused');
+  const label = 'Newsletter signup';
+  const early = await signUp({ registrations: [{ campaign: '', label, at: new Date() }] });
+  await runJourneys();
+  assert.equal(out.length, 0, 'nothing goes out while it is off');
+  await new Promise((r) => setTimeout(r, 15));
+
+  const copy = (await call('POST', '/journeys', { copy: j._id })).data.journey;
+  assert.equal(copy.status, 'draft');
+  assert.equal(copy.live, false);
+  assert.equal(copy.name, `${j.name} copy`);
+  assert.deepEqual(copy.nodes, off.nodes);
+
+  // Drawn on while it was off: what was published is still what runs.
+  await call('PUT', `/journeys/${j._id}`, { ...off, nodes: off.nodes.map((n) => (n.type === 'email' ? { ...n, data: { ...n.data, subject: 'Not published' } } : n)) });
+  const on = (await call('POST', `/journeys/${j._id}/on`, { on: true })).data.journey;
+  assert.deepEqual([on.status, on.live, on.changed], ['active', true, true]);
+  await new Promise((r) => setTimeout(r, 15));
+  const late = await signUp({ registrations: [{ campaign: '', label, at: new Date() }] });
+  await runJourneys();
+  assert.equal(await JourneyRun.countDocuments({ journey: j._id, lead: early._id }), 0, 'nobody from while it was off');
+  assert.equal(await JourneyRun.countDocuments({ journey: j._id, lead: late._id }), 1);
+  assert.equal(out.length, 1);
+  assert.doesNotMatch(JSON.stringify(out[0].body), /Not published/);
+  assert.equal((await Journey.findById(copy._id)).status, 'draft', 'the copy is its own journey');
+});

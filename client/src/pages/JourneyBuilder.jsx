@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { ago, api, fmtWhen, fromInput, nice, num, toInput } from '../lib.js';
 import { ActionFields, Wait, freshStep, span } from './SalesAutomations.jsx';
 import { Btn, Confirm, Empty, Field, Icon, IconBtn, Loading, Modal, Problem, useApp, useLoad, useSave } from '../ui.jsx';
@@ -29,6 +29,7 @@ export const KINDS = {
 const GROUPS = [['Messages', ['whatsapp', 'email', 'zoom']], ['Rules', ['wait', 'reply', 'if']], ['Your team', ['followup', 'notify', 'alert', 'assign']], ['The lead', ['stage', 'tag', 'untag', 'field']]];
 export const STARTS = [
   ['signup', 'Someone registers', 'Any form or campaign page on menler.in. People who came before count too, if they register again.'],
+  ['download', 'Someone takes a free PDF', 'Any playbook, curriculum, brochure, event file or PDF page on menler.in, including ones added later. Each PDF is sent to a person once. A form with its own journey is left to that one.'],
   ['paid', 'Someone pays', 'Use this for paid workshops, so the link goes only to people who have paid.'],
   ['new_lead', 'A new lead comes in', 'Somebody the CRM has not seen before.'],
   ['payment_unfinished', 'A payment is started but not finished', 'Noticed about 20 minutes after they leave the checkout.'],
@@ -513,7 +514,13 @@ function Publish({ j, connected, problems, onClose, onDone, onShow }) {
 
 /* ── The page ───────────────────────────────────────────────────────────── */
 
-export const Status = ({ j }) => <span className={`jb-status ${j.status}${j.status === 'active' && !j.live ? ' test' : ''}`}>{{ draft: 'Draft', paused: 'Paused', active: j.live ? 'Active' : 'Test mode' }[j.status]}</span>;
+export const Status = ({ j }) => <span className={`jb-status ${j.status}${j.status === 'active' && !j.live ? ' test' : ''}`}>{{ draft: 'Draft', paused: 'Inactive', active: j.live ? 'Active' : 'Test mode' }[j.status]}</span>;
+const switched = (j, on) => (!on ? `“${j.name}” is inactive. Nothing goes out` : j.live ? `“${j.name}” is active. Messages will really be sent` : `“${j.name}” is active in test mode. Nothing is sent`);
+/** Active or not. A journey that was never published has nothing to run yet, so it asks for that first. */
+function OnOff({ j, busy, onFlip }) {
+  const on = j.status === 'active';
+  return <button type="button" role="switch" aria-checked={on} aria-label={`${j.name}: ${on ? 'active' : 'inactive'}`} title={on ? 'Make it inactive' : 'Make it active'} className="switch" disabled={busy} onClick={onFlip}><i /></button>;
+}
 const GRAPH = ['name', 'nodes', 'edges', 'event', 'options'];
 
 function Builder({ first, connected }) {
@@ -524,7 +531,7 @@ function Builder({ first, connected }) {
   const [g, setG] = useState(() => Object.fromEntries(GRAPH.map((k) => [k, first[k]])));
   const [sel, setSel] = useState('');
   const [tab, setTab] = useState('build');
-  const [show, setShow] = useState('');
+  const [show, setShow] = useState(useLocation().state?.publish ? 'publish' : '');
   const [state, setState] = useState('saved'); // saved | saving | failed
   const [busy, save] = useSave();
   const { data: options } = useLoad('/journeys/options');
@@ -600,12 +607,12 @@ function Builder({ first, connected }) {
       <header className="jb-top">
         <IconBtn icon="left" label="All journeys" onClick={() => flush().then(() => nav('/automations'), () => {})} />
         <div className="jb-name"><input aria-label="Name of this journey" maxLength={80} value={g.name} onChange={(e) => change({ name: e.target.value }, 'name')} /><small aria-live="polite" className={state === 'failed' ? 'late' : ''}>{{ saved: j.changed ? 'Saved. Not published yet' : 'Saved', saving: 'Saving…', failed: 'Not saved' }[state]}</small></div>
-        <Status j={j} />
+        <span className="jb-on">{j.status !== 'draft' && <OnOff j={j} busy={busy} onFlip={() => { const on = j.status !== 'active'; save(() => api.post(`/journeys/${id}/on`, { on }), switched(j, on)).then((r) => r && setJ(r.journey)); }} />}<Status j={j} /></span>
         <div className="seg">{[['build', 'Builder'], ['activity', 'Activity']].map(([k, l]) => <button type="button" key={k} aria-pressed={tab === k} onClick={() => setTab(k)}>{l}</button>)}</div>
         <span className="jb-acts">
           <IconBtn icon="undo" size={17} label="Undo" disabled={!past.current.length} onClick={() => step(past, future)} /><IconBtn icon="redo" size={17} label="Redo" disabled={!future.current.length} onClick={() => step(future, past)} />
           <Btn onClick={() => open('try')}>Try it</Btn>
-          {j.status === 'active' && <Btn busy={busy} onClick={() => save(() => api.post(`/journeys/${id}/pause`), 'Paused. Nothing more goes out').then((r) => r && setJ(r.journey))}>Pause</Btn>}
+          <Btn busy={busy} onClick={async () => { const r = await save(async () => { await flush(); return api.post('/journeys', { copy: id }); }, 'Copied. This is the copy, and it is not active'); if (r) nav(`/automations/journey/${r.journey._id}`); }}>Copy</Btn>
           <Btn kind="primary" onClick={() => open('publish')}>{j.status === 'active' ? 'Publish changes' : 'Publish'}</Btn>
         </span>
       </header>
@@ -633,12 +640,12 @@ export default function JourneyBuilder() {
   const { data, error, reload } = useLoad(`/journeys/${id}`);
   if (error && !data) return <Problem text={error} retry={reload} />;
   if (!data) return <Loading rows={6} />;
-  return <Builder key={id} first={data.journey} connected={data.connected} />;
+  return <Builder key={data.journey._id} first={data.journey} connected={data.connected} />;
 }
 
 /* ── The list of journeys ───────────────────────────────────────────────── */
 
-const READY = [['webinar', 'Webinar', 'video', 'Zoom link on WhatsApp and email when they register, then reminders 1 day and 1 hour before'], ['outreach', 'First message, then a call', 'chat', 'Asks a question with buttons on WhatsApp, then sets the call for the time they choose'], ['campaign', 'Campaign sign-up', 'star', 'A thank-you on WhatsApp and email, and an alert if nobody calls them within a day'], ['blank', 'Start empty', 'plus', 'Only a trigger. Add your own steps']];
+const READY = [['webinar', 'Webinar', 'video', 'Zoom link on WhatsApp and email when they register, then reminders 1 day and 1 hour before'], ['outreach', 'First message, then a call', 'chat', 'Asks a question with buttons on WhatsApp, then sets the call for the time they choose'], ['campaign', 'Campaign sign-up', 'star', 'A thank-you on WhatsApp and email, and an alert if nobody calls them within a day'], ['download', 'Free PDF by email', 'mail', 'Emails every playbook, curriculum or brochure somebody downloads'], ['report', 'Aptitude report', 'mail', 'Emails people the link to their report'], ['newsletter', 'Newsletter welcome', 'mail', 'A welcome when they join the newsletter'], ['unpaid', 'Payment not finished', 'mail', 'Offers help when a course payment is started but not finished'], ['blank', 'Start empty', 'plus', 'Only a trigger. Add your own steps']];
 export function JourneyList() {
   const { settings } = useApp();
   const nav = useNavigate();
@@ -648,6 +655,11 @@ export function JourneyList() {
   const [make, setMake] = useState(false);
   const [gone, setGone] = useState(null);
   const [busy, save] = useSave();
+  const flip = async (j) => {
+    if (j.status === 'draft') { nav(`/automations/journey/${j._id}`, { state: { publish: true } }); return; }
+    const on = j.status !== 'active';
+    if (await save(() => api.post(`/journeys/${j._id}/on`, { on }), switched(j, on))) reload();
+  };
   const create = async (body) => { const r = await save(() => api.post('/journeys', body)); if (r) nav(`/automations/journey/${r.journey._id}`); };
   const all = data?.journeys || [];
   const rows = all.filter((j) => (!filter || j.status === filter) && j.name.toLowerCase().includes(q.trim().toLowerCase()));
@@ -659,7 +671,7 @@ export function JourneyList() {
       {data?.server.lastError && <p className="warn"><Icon name="alert" size={16} /><span>The last check had a problem. {data.server.lastError}</span></p>}
       {off.length > 0 && <p className="warn"><Icon name="alert" size={16} /><span>Not connected yet: {off.join(', ')}. You can build journeys and run them in test mode. Nothing is sent to anybody until these are connected.</span></p>}
       <div className="jl-bar">
-        <div className="seg">{[['', 'All'], ['active', 'Active'], ['paused', 'Paused'], ['draft', 'Draft']].map(([k, l]) => <button type="button" key={l} aria-pressed={filter === k} onClick={() => setFilter(k)}>{l} {all.filter((j) => !k || j.status === k).length}</button>)}</div>
+        <div className="seg">{[['', 'All'], ['active', 'Active'], ['paused', 'Inactive'], ['draft', 'Draft']].map(([k, l]) => <button type="button" key={l} aria-pressed={filter === k} onClick={() => setFilter(k)}>{l} {all.filter((j) => !k || j.status === k).length}</button>)}</div>
         <input className="filter-search" placeholder="Find a journey" aria-label="Find a journey" value={q} onChange={(e) => setQ(e.target.value)} />
         <Btn icon="plus" kind="primary" onClick={() => setMake(true)}>New journey</Btn>
       </div>
@@ -669,7 +681,7 @@ export function JourneyList() {
           <tbody>{rows.map((j) => (
             <tr key={j._id}>
               <td><button type="button" className="name" onClick={() => nav(`/automations/journey/${j._id}`)}>{j.name}</button><small>{startText(j.trigger, settings)}</small></td>
-              <td><Status j={j} /></td><td className="r">{num(j.people)}{j.tested > 0 && <small>{num(j.tested)} in test</small>}</td><td className="r">{num(j.sent)}</td><td>{ago(j.updatedAt)}</td>
+              <td><span className="jb-on"><OnOff j={j} busy={busy} onFlip={() => flip(j)} /><Status j={j} /></span></td><td className="r">{num(j.people)}{j.tested > 0 && <small>{num(j.tested)} in test</small>}</td><td className="r">{num(j.sent)}</td><td>{ago(j.updatedAt)}</td>
               <td className="jl-acts"><Btn busy={busy} onClick={() => create({ copy: j._id })}>Copy</Btn><IconBtn icon="trash" size={16} label={`Delete ${j.name}`} onClick={() => setGone(j)} /></td>
             </tr>
           ))}</tbody>

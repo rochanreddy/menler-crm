@@ -35,6 +35,8 @@ const registrationSchema = new Schema({
   utm_campaign: String,
   utm_content: String,
   reportUrl: String,
+  file: { type: String, default: '' }, // the free PDF they asked for
+  resource: { type: String, default: '' }, // and what it is called
   visitor: String, // the browser it came from, which is how the pages they looked at are found
   checkout: Boolean,
   verified: Boolean,
@@ -50,6 +52,7 @@ const paymentSchema = new Schema({
   refunded: { type: Number, default: 0 },
   dealPrice: { type: Number, default: null }, // agreed price when paying in parts
   at: Date,
+  sent: { type: [new Schema({ what: String, at: Date }, { _id: false })], default: [] }, // what the website emailed for it
   owner: ref('User'), // who had the lead when the money came in
   // Money taken outside the website checkout — a payment link sent by hand, UPI,
   // a bank transfer. The website sync never writes or touches these.
@@ -260,6 +263,8 @@ const journeyRunSchema = new Schema({
   test: { type: Boolean, default: true },
   campaign: { type: String, default: '' }, // what they signed up for, for {campaign}
   form: { type: String, default: '' }, // the button or form they used, for {form}
+  file: { type: String, default: '' }, // the free PDF they asked for, for {resource_link}
+  resource: { type: String, default: '' }, // and its name, for {resource}
   link: { type: String, default: '' }, // their own Zoom link
   answer: { type: String, default: '' }, // the last thing they answered, for {answer}
   status: { type: String, default: 'running' }, // running | done | stopped

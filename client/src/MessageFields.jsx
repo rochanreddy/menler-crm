@@ -6,7 +6,7 @@ import { Btn, Field, Icon, IconBtn, Loading, Modal, Problem, useApp, useLoad } f
 
 const PERSON = [['first_name', 'First name'], ['name', 'Full name'], ['campaign', 'Campaign'], ['course', 'Course'], ['city', 'City'], ['phone', 'Phone'], ['email', 'Email'], ['report_link', 'Aptitude report link']];
 const EVENT = [['event_name', 'Event name'], ['event_date', 'Event date'], ['event_time', 'Event time'], ['event_clock', 'Event time without “IST”'], ['event_day', 'Event weekday'], ['zoom_link', 'Zoom link']];
-const JOURNEY = [['form', 'Form or button'], ['answer', 'Their last answer']];
+const JOURNEY = [['resource', 'Name of the PDF'], ['resource_link', 'Link to the PDF'], ['form', 'Form or button'], ['answer', 'Their last answer']];
 const OWNER = [['owner_name', 'Salesperson’s name'], ['lead_link', 'Link to the lead']];
 export function useBlanks({ journey, owner } = {}) {
   const { settings } = useApp();

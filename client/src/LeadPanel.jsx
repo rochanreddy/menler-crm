@@ -472,6 +472,7 @@ export default function LeadPanel({ id, queue, onClose, onOpen }) {
                 <li key={p.orderId}>
                   <span>{settings.courses.find((c) => c.key === p.course)?.label || nice(p.program)}
                     <small>{[fmtDate(p.at), p.manual && `by hand · ${METHODS.find(([k]) => k === p.method)?.[1] || p.method}`, p.reference].filter(Boolean).join(' · ')}</small>
+                    {p.sent?.map((s) => <small key={`${s.what}${s.at}`}>Emailed {fmtDate(s.at)}: {s.what}</small>)}
                   </span>
                   {p.manual && me.role === 'admin' && <IconBtn icon="trash" size={15} label="Remove this payment" onClick={() => setSheet(`unpay:${p.orderId}`)} />}
                   <b className={p.status === 'PAID' ? 'ok' : 'late'}>{rupees(p.amount)}<small>{p.status === 'PAID' ? (p.refunded ? `${rupees(p.refunded)} refunded` : 'Paid') : p.status === 'FAILED' ? 'Failed' : 'Not finished'}</small></b>
@@ -481,7 +482,7 @@ export default function LeadPanel({ id, queue, onClose, onOpen }) {
           )}
           {lead.registrations.length > 0 && (
             <details className="fold"><summary>{lead.registrations.length} sign-up{lead.registrations.length === 1 ? '' : 's'} on the website</summary>
-              <ul className="plain">{[...lead.registrations].reverse().map((r) => <li key={r.ref}><span>{r.label || nice(r.campaign || r.source)}<small>{[fmtDate(r.at), r.utm_source, r.checkout && 'checkout finished'].filter(Boolean).join(' · ')}</small></span></li>)}</ul>
+              <ul className="plain">{[...lead.registrations].reverse().map((r) => <li key={r.ref}><span>{r.label || nice(r.campaign || r.source)}<small>{[fmtDate(r.at), r.utm_source, r.checkout && 'checkout finished', r.file && 'got the PDF'].filter(Boolean).join(' · ')}</small></span></li>)}</ul>
             </details>
           )}
 

@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import mongoose from 'mongoose';
 import { createApp } from '../app.js';
-import { Activity, Lead, Notification, Task, User } from '../lib/models.js';
+import { Activity, Config, Lead, Notification, Task, User } from '../lib/models.js';
 import { hashPassword } from '../lib/auth.js';
 import { courseOf, DEFAULTS, saveSettings } from '../lib/settings.js';
-import { syncOnce } from '../lib/sync.js';
+import { fileOf, syncOnce } from '../lib/sync.js';
 import { istDay, phoneKey } from '../lib/util.js';
 import { sheetDate } from '../routes/admin.js';
 
@@ -582,4 +582,26 @@ test('a saved filter with a rolling window still means the same thing a month la
   // And a day written as an offset resolves the same as the date it stands for.
   assert.equal(await names({ tag: 'roll-test', from: '-40d', to: 'today' }), 'roll 1,roll 10,roll 3,roll 40');
   assert.equal(await names({ tag: 'roll-test', from: 'today', to: 'today' }), '', 'nothing came in today');
+});
+
+test('only our own free files are taken from the public form', () => {
+  const of = (pdf, source = 'curriculum-download') => fileOf({ source, extra: { pdf } });
+  assert.equal(of('/pdfs/My File (1).pdf'), 'https://menler.in/pdfs/My%20File%20(1).pdf');
+  assert.ok(of('https://cdn.sanity.io/files/a/production/b.pdf?dl=b.pdf'));
+  assert.equal(fileOf({ source: 'PDF page', page: '/free/claude-video-skills' }), 'https://menler.in/free/claude-video-skills');
+  for (const bad of ['https://evil.com/a.pdf', 'https://menler.in.evil.com/pdfs/a.pdf', '//evil.com/a.pdf', '/pdfs/../admin', '/admin', 'javascript:alert(1)', { a: 1 }, '']) assert.equal(of(bad), '', JSON.stringify(bad));
+  assert.equal(of('/pdfs/paid.pdf', 'enrol-library'), '');
+});
+
+test('what the website emailed for an order is on the lead, once', async () => {
+  const at = new Date(Date.now() - 3600_000);
+  const row = { order_id: 'sent-1', program: 'build-x', amount: 99, status: 'PAID', customer_name: 'Sent', customer_phone: '9811122233', customer_email: 'sent@x.com', createdAt: at, updatedAt: at, paid_at: at, extra: { resources_sent_at: at, resources_count: 9 } };
+  await mongoose.connection.db.collection('orders').insertOne(row);
+  await Config.updateOne({ _id: 'sync' }, { $unset: { 'value.sentRead': 1 } });
+  await syncOnce();
+  await mongoose.connection.db.collection('orders').updateOne({ order_id: 'sent-1' }, { $set: { updatedAt: new Date() } });
+  await syncOnce();
+  const lead = await Lead.findOne({ 'payments.orderId': 'sent-1' });
+  assert.deepEqual(lead.payments[0].sent.map((s) => s.what), ['Playbooks (9 files)']);
+  assert.equal(await Activity.countDocuments({ lead: lead._id, type: 'auto' }), 1);
 });
