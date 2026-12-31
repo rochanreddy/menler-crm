@@ -145,6 +145,11 @@ test('a Facebook lead form becomes a lead, and Meta is asked to send it again wh
   assert.equal(other, undefined);
   assert.deepEqual([lead.name, lead.phoneKey, lead.utm_source, lead.registrations.length, lead.registrations[0].answers.what_is_your_goal], ['Meera S', '9822233344', 'instagram', 1, 'Switch jobs']);
   assert.equal((await call('GET', '/leads?origin=meta')).data.total, 1);
+  assert.equal(lead.program, 'engineering'); // from the campaign's name
+  reply.form = () => ({ body: { created_time: new Date().toISOString(), campaign_name: 'Meta_Pan_India_Leads', platform: 'fb', field_data: [{ name: 'full_name', values: ['Arun K'] }, { name: 'phone_number', values: ['+919822233355'] }, { name: 'which_city_are_you_from?', values: ['Pune'] }, { name: 'what_best_describes_your_current_profile?', values: ['Student'] }, { name: 'program', values: ['AI Generalist Fellowship'] }] } });
+  assert.equal(await meta({ leadgen_id: '901' }, 'leadgen'), 200);
+  const second = await Lead.findOne({ phoneKey: '9822233355' });
+  assert.deepEqual([second.city, second.background, second.program], ['Pune', 'Student', 'generalist']);
 });
 
 /** Two taps, then the salesperson is told. */

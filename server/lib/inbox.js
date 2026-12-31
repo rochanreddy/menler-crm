@@ -73,10 +73,16 @@ async function takeForm(id) {
   const f = await metaLead(id);
   const answers = Object.fromEntries((f.field_data || []).map((x) => [str(x.name, 80).toLowerCase(), str(Array.isArray(x.values) ? x.values.join(', ') : x.values, 300)]));
   const get = (...names) => { for (const n of names) if (answers[n]) { const v = answers[n]; delete answers[n]; return v; } return ''; };
+  // A form's own questions come under their wording: "which_city_are_you_from?".
+  const like = (re) => Object.entries(answers).find(([k]) => re.test(k))?.[1] || '';
+  const about = [get('program', 'course'), f.campaign_name, f.ad_name].filter(Boolean).join(' ');
   const name = get('full_name', 'name') || [get('first_name'), get('last_name')].filter(Boolean).join(' ');
   const rec = {
     ref: `in:meta:${id}`, at: toDate(f.created_time) || new Date(), name, phone: get('phone_number', 'phone', 'whatsapp_number'), email: get('email', 'work_email'),
-    city: get('city'), background: get('job_title', 'occupation', 'background', 'are_you_a'), source: 'Instant Form - Facebook', campaign: str(f.campaign_name, 160), label: str(f.ad_name, 160) || 'Lead form',
+    city: get('city') || like(/city/), background: get('job_title', 'occupation', 'background', 'are_you_a') || like(/current.profile/),
+    // Our ads say "FDE" and "AI Gen"; the courses are called Engineering and Generalist.
+    program: about.replace(/(?<![a-z])FDE(?![a-z])/gi, 'engineering').replace(/(?<![a-z])AI[ _-]?Gen(?![a-z])/gi, 'generalist'),
+    source: 'Instant Form - Facebook', campaign: str(f.campaign_name, 160), label: str(f.ad_name, 160) || 'Lead form',
     utm_source: { ig: 'instagram', fb: 'facebook' }[f.platform] || 'facebook', utm_medium: 'paid', utm_campaign: str(f.campaign_name, 160), utm_content: str(f.ad_name, 160),
     // The keys go into the database, so nothing in them may read as a path.
     answers: Object.fromEntries(Object.entries(answers).filter(([, v]) => v).map(([k, v]) => [k.replace(/[^\p{L}\p{N}]+/gu, '_').replace(/^_+|_+$/g, '') || 'answer', v])),
